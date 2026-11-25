@@ -37,6 +37,9 @@ export default function Sidebar({ closeSidebar }) {
   const canSeeCuadres = isGerencia || isPlanta;
   const canSeeCartera = isGerencia || isPlanta;
   const canSeeMisCreditos = isVendedor;
+  const canSeeAuditoria = isGerencia;
+  
+  const canSeeExportaciones = isGerencia;
 
   return (
     <div className="sidebar">
@@ -157,6 +160,26 @@ export default function Sidebar({ closeSidebar }) {
             <button className="sidebar-nav-btn" onClick={() => go("/cartera")}>
               <Icons.Money />
               Cartera
+            </button>
+          )}
+
+          {canSeeAuditoria && (
+            <button
+              className="sidebar-nav-btn"
+              onClick={() => go("/auditoria-pedidos")}
+            >
+              <Icons.Search />
+              Auditoría de Pedidos
+            </button>
+          )}
+
+          {canSeeExportaciones && (
+            <button
+              className="sidebar-nav-btn"
+              onClick={() => go("/exportaciones")}
+            >
+              <Icons.Upload />
+              Exportar Datos
             </button>
           )}
         </nav>

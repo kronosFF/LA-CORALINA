@@ -145,7 +145,9 @@
   border: none;
   font-weight: 600;
   cursor: pointer;
-  transition: opacity 0.2s, transform 0.1s;
+  transition:
+    opacity 0.2s,
+    transform 0.1s;
 }
 
 .btn-base:hover:not(:disabled) {
@@ -360,4 +362,373 @@
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.order-cancelled-box {
+  background: #fee2e2;
+  border: 2px solid #ef4444;
+  border-radius: 12px;
+  padding: 16px;
+  margin-top: 12px;
+  text-align: center;
+}
+
+.order-cancelled-title {
+  color: #b91c1c;
+  margin: 0;
+  font-size: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.order-cancelled-text {
+  color: #7f1d1d;
+  margin: 8px 0 0 0;
+  font-size: 13px;
+}
+
+.order-debt-info {
+  color: #ef4444;
+  font-weight: 700;
+}
+
+.order-product-badge {
+  margin-left: 6px;
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 8px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.order-product-badge.free {
+  background: #16a34a;
+}
+
+.order-product-badge.special {
+  background: #2563eb;
+}
+
+.order-audit-container {
+  background: #f8fafc;
+}
+
+.order-audit-item {
+  border-bottom: 1px solid #e2e8f0;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+}
+
+.order-audit-user {
+  font-size: 12px;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.order-audit-reason {
+  font-size: 12px;
+  color: #475569;
+}
+
+.order-audit-change {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.order-audit-date {
+  font-size: 10px;
+  color: #94a3b8;
+  margin-top: 4px;
+}
+
+.order-edit-modal {
+  max-width: 700px;
+}
+
+.order-edit-warning {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.order-edit-items {
+  margin-top: 8px;
+}
+
+.order-edit-empty {
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+.order-edit-item {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.order-edit-item-name {
+  flex: 1;
+  min-width: 100px;
+}
+
+.order-edit-qty-input {
+  max-width: 65px;
+}
+
+.order-edit-price-input {
+  max-width: 90px;
+}
+
+.order-edit-item-total {
+  font-weight: 700;
+  min-width: 70px;
+  text-align: right;
+  font-size: 13px;
+}
+
+.order-edit-total-box {
+  margin-top: 12px;
+  padding: 12px;
+  background: #f0fdf4;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #15803d;
+  text-align: right;
+}
+
+.order-btn-edit {
+  background: #0ea5e9;
+  color: #fff;
+}
+
+.order-btn-audit {
+  background: #6366f1;
+  color: #fff;
+}
+
+.order-change-method-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.order-credit-info {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+
+.order-card-cancelled {
+  border-left: 5px solid #ef4444;
+  opacity: 0.8;
+}
+
+.order-cancelled-box {
+  background: #fee2e2;
+  border: 2px solid #ef4444;
+  border-radius: 12px;
+  padding: 16px;
+  margin-top: 12px;
+  text-align: center;
+}
+
+.order-cancelled-title {
+  color: #b91c1c;
+  margin: 0;
+  font-size: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.order-cancelled-text {
+  color: #7f1d1d;
+  margin: 8px 0 0 0;
+  font-size: 13px;
+}
+
+.order-debt-info {
+  color: #ef4444;
+  font-weight: 700;
+}
+
+.order-payment-unassigned {
+  color: #94a3b8;
+}
+
+.order-empty-products {
+  color: #64748b;
+}
+
+.payment-history-date {
+  font-size: 10px;
+  color: #64748b;
+}
+
+.order-product-badge {
+  margin-left: 6px;
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 8px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.order-product-badge.free {
+  background: #16a34a;
+}
+
+.order-product-badge.special {
+  background: #2563eb;
+}
+
+.order-audit-container {
+  background: #f8fafc;
+}
+
+.order-audit-item {
+  border-bottom: 1px solid #e2e8f0;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+}
+
+.order-audit-user {
+  font-size: 12px;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.order-audit-reason {
+  font-size: 12px;
+  color: #475569;
+}
+
+.order-audit-change {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.order-audit-date {
+  font-size: 10px;
+  color: #94a3b8;
+  margin-top: 4px;
+}
+
+.order-audit-empty {
+  color: #64748b;
+  font-size: 13px;
+}
+
+.order-btn-edit {
+  background: #0ea5e9;
+  color: #fff;
+}
+
+.order-btn-audit {
+  background: #6366f1;
+  color: #fff;
+}
+
+.btn-to-reparto {
+  background: #2563eb;
+  color: #fff;
+}
+
+.btn-to-entregado {
+  background: #16a34a;
+  color: #fff;
+}
+
+.btn-register-payment {
+  background: #8b5cf6;
+  color: #fff;
+}
+
+.btn-back-preparacion,
+.btn-back-reparto {
+  background: #94a3b8;
+  color: #fff;
+}
+
+.btn-cancel-order {
+  background: #dc2626;
+  color: #fff;
+}
+
+.form-label-upload {
+  margin-bottom: 8px;
+  display: block;
+}
+
+.order-credit-info {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.btn-save-credit {
+  background: #f59e0b;
+}
+
+.order-edit-modal {
+  max-width: 700px;
+}
+
+.order-edit-warning {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.order-edit-dropdown {
+  margin-top: 8px;
+}
+
+.order-edit-items {
+  margin-top: 8px;
+}
+
+.order-edit-empty {
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+.order-edit-item {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.order-edit-item-name {
+  flex: 1;
+  min-width: 100px;
+}
+
+.order-edit-qty-input {
+  max-width: 65px;
+}
+
+.order-edit-price-input {
+  max-width: 90px;
+}
+
+.order-edit-item-total {
+  font-weight: 700;
+  min-width: 70px;
+  text-align: right;
+  font-size: 13px;
+}
+
+.order-edit-total-box {
+  margin-top: 12px;
+  padding: 12px;
+  background: #f0fdf4;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #15803d;
+  text-align: right;
+}
+
+.order-edit-group {
+  margin-top: 16px;
 }

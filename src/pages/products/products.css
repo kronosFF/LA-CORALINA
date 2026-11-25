@@ -462,3 +462,103 @@
     gap: 4px;
   }
 }
+.products-confirm-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2000;
+  padding: 16px;
+  animation: productsConfirmFade 0.2s ease;
+}
+
+.products-confirm-box {
+  background: var(--bg-card);
+  border-radius: 20px;
+  padding: 28px 24px 22px;
+  width: 100%;
+  max-width: 400px;
+  text-align: center;
+  box-shadow: 0 20px 35px rgba(0, 0, 0, 0.2);
+  animation: productsConfirmPop 0.2s ease;
+}
+
+.products-confirm-icon {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 14px;
+  border-radius: 50%;
+  background: #fee2e2;
+  color: var(--danger);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.products-confirm-title {
+  font-size: 20px;
+  font-weight: 800;
+  margin: 0 0 8px;
+  color: var(--text-dark);
+}
+
+.products-confirm-text {
+  font-size: 14px;
+  color: var(--text-medium);
+  line-height: 1.5;
+  margin: 0 0 22px;
+}
+
+.products-confirm-buttons {
+  display: flex;
+  gap: 12px;
+}
+
+.products-confirm-cancel,
+.products-confirm-danger {
+  flex: 1;
+  padding: 12px;
+  border: none;
+  border-radius: 12px;
+  font-weight: 700;
+  font-size: 14px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.products-confirm-cancel {
+  background: var(--border);
+  color: var(--text-medium);
+}
+
+.products-confirm-cancel:hover:not(:disabled) {
+  background: #cbd5e1;
+}
+
+.products-confirm-danger {
+  background: var(--danger);
+  color: #fff;
+}
+
+.products-confirm-danger:hover:not(:disabled) {
+  background: #dc2626;
+}
+
+.products-confirm-cancel:disabled,
+.products-confirm-danger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+@keyframes productsConfirmFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes productsConfirmPop {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}

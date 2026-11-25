@@ -1,5 +1,5 @@
 import { initializeApp } from "firebase/app";
-import { getFirestore } from "firebase/firestore";
+import { initializeFirestore } from "firebase/firestore";
 import { getAuth } from "firebase/auth";
 
 const firebaseConfig = {
@@ -9,11 +9,16 @@ const firebaseConfig = {
   storageBucket: "lacoralina.firebasestorage.app",
   messagingSenderId: "160457335380",
   appId: "1:160457335380:web:9ec435a8bae63c3cc943c1",
-  measurementId: "G-9VRLX801NS"
+  measurementId: "G-9VRLX801NS",
 };
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app);
-export const auth = getAuth(app);
 
+export const db = initializeFirestore(app, {
+  experimentalForceLongPolling: true,
+  experimentalAutoDetectLongPolling: false,
+  useFetchStreams: false,
+});
+
+export const auth = getAuth(app);
 export default app;

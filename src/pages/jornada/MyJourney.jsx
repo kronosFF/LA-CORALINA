@@ -1,4 +1,4 @@
-import { useContext, useMemo } from "react";
+import { useContext, useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { AuthContext } from "../../context/AuthContext";
 import { OrderContext } from "../../context/OrderContext";
@@ -11,44 +11,43 @@ import "./jornada.css";
 export default function MyJourney() {
   const navigate = useNavigate();
   const { user } = useContext(AuthContext);
-  const { orders } = useContext(OrderContext);
+  const { getDeliveredOrdersBySellerAndDate } = useContext(OrderContext);
   const { dailyLoads, getTodayKey } = useContext(AssignmentContext);
   const { hasClosedToday, getDateKey } = useContext(CashClosingContext);
 
+  const [ordersToday, setOrdersToday] = useState([]);
+  const [loadingOrders, setLoadingOrders] = useState(true);
+
   const todayKey = getDateKey();
 
-  // ==========================================
-  // Pedidos entregados hoy por este vendedor
-  // ==========================================
-  const ordersToday = useMemo(() => {
-    if (!user?.id) return [];
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+  const loadOrdersToday = useCallback(async () => {
+    if (!user?.id) return;
+    setLoadingOrders(true);
+    const data = await getDeliveredOrdersBySellerAndDate(
+      user.id,
+      new Date(),
+      new Date(),
+    );
+    setOrdersToday(data);
+    setLoadingOrders(false);
+  }, [user, getDeliveredOrdersBySellerAndDate]);
 
-    return orders.filter((o) => {
-      if (o.sellerId !== user.id) return false;
-      if (o.status !== "entregado") return false;
-
-      const refDate = o.timestamps?.entregado || o.createdAt;
-      if (!refDate) return false;
-      const d = refDate?.toDate ? refDate.toDate() : new Date(refDate);
-      if (isNaN(d.getTime())) return false;
-
-      const dayStart = new Date(d);
-      dayStart.setHours(0, 0, 0, 0);
-      return dayStart.getTime() === today.getTime();
-    });
-  }, [orders, user]);
+  useEffect(() => {
+    loadOrdersToday();
+  }, [loadOrdersToday]);
 
   // ==========================================
-  // Totales del día
+  // Totales: SOLO lo efectivamente cobrado
   // ==========================================
-  const totals = useMemo(() => {
+  const totals = (() => {
     let cash = 0;
     let transfer = 0;
     let credit = 0;
     let other = 0;
     let total = 0;
+    let paidOrdersCount = 0;
+    let unpaidOrdersCount = 0;
+    const unpaidOrders = [];
 
     ordersToday.forEach((o) => {
       const t = o.total || 0;
@@ -56,11 +55,13 @@ export default function MyJourney() {
       total += t;
 
       if (o.paymentStatus === "pagado") {
+        paidOrdersCount++;
         if (o.paymentMethod === "efectivo") cash += t;
         else if (["nequi", "llave", "transferencia"].includes(o.paymentMethod))
           transfer += t;
         else other += t;
       } else if (o.paymentStatus === "credito") {
+        paidOrdersCount++;
         if (paid > 0) {
           if (o.paymentMethod === "efectivo") cash += paid;
           else if (
@@ -71,27 +72,29 @@ export default function MyJourney() {
         }
         credit += t - paid;
       } else if (o.paymentStatus === "pendiente") {
-        if (o.paymentMethod === "efectivo") cash += t;
-        else if (["nequi", "llave", "transferencia"].includes(o.paymentMethod))
-          transfer += t;
-        else other += t;
+        unpaidOrdersCount++;
+        unpaidOrders.push(o);
       }
     });
 
-    return { cash, transfer, credit, other, total };
-  }, [ordersToday]);
+    return {
+      cash,
+      transfer,
+      credit,
+      other,
+      total,
+      paidOrdersCount,
+      unpaidOrdersCount,
+      unpaidOrders,
+    };
+  })();
 
-  // ==========================================
-  // Tablero del día (cargas activas)
-  // ==========================================
-  const loadsToday = useMemo(() => {
-    if (!user?.id) return [];
-    return (dailyLoads || []).filter(
-      (l) => l.sellerId === user.id && l.date === todayKey,
-    );
-  }, [dailyLoads, user, todayKey]);
+  // Cargas del día
+  const loadsToday = (dailyLoads || []).filter(
+    (l) => l.sellerId === user?.id && l.date === todayKey,
+  );
 
-  const boardProducts = useMemo(() => {
+  const boardProducts = (() => {
     const map = {};
     loadsToday.forEach((load) => {
       load.items.forEach((item) => {
@@ -108,7 +111,7 @@ export default function MyJourney() {
       });
     });
     return Object.values(map);
-  }, [loadsToday]);
+  })();
 
   const closedToday = hasClosedToday(user?.id);
   const hasOrdersToday = ordersToday.length > 0;
@@ -117,98 +120,130 @@ export default function MyJourney() {
     <div className="jornada-page">
       <h1>📋 Mi Jornada</h1>
 
-      {/* Alerta si ya cerró */}
       {closedToday && (
         <div className="jornada-alert jornada-alert-success">
           <Icons.Check size={20} />
           <div>
             <strong>✅ Ya cerraste tu jornada de hoy.</strong>
             <p style={{ margin: "4px 0 0 0" }}>
-              La contadora revisará tu cuadre y te notificará cuando esté
-              aprobado o si requiere ajustes.
+              La contadora revisará tu cuadre.
             </p>
           </div>
         </div>
       )}
 
-      {/* Alerta si no hay pedidos */}
-      {!closedToday && !hasOrdersToday && (
+      {!closedToday && !hasOrdersToday && !loadingOrders && (
         <div className="jornada-alert jornada-alert-info">
           <Icons.Info size={20} />
           <div>
             <strong>Aún no tienes pedidos entregados hoy.</strong>
             <p style={{ margin: "4px 0 0 0" }}>
-              Cuando entregues tu primer pedido, aquí aparecerá el resumen de tu
-              jornada.
+              Cuando entregues tu primer pedido, aquí aparecerá el resumen.
             </p>
           </div>
         </div>
       )}
 
-      {/* ==========================================
-          RESUMEN DEL DÍA
-          ========================================== */}
-      <div className="jornada-summary-grid">
-        <div className="jornada-summary-card gradient-blue">
-          <span className="js-label">Pedidos entregados</span>
-          <span className="js-value">{ordersToday.length}</span>
-          <span className="js-sub">Hoy</span>
-        </div>
-        <div className="jornada-summary-card gradient-green">
-          <span className="js-label">Total vendido</span>
-          <span className="js-value">${totals.total.toLocaleString()}</span>
-          <span className="js-sub">Valor total</span>
-        </div>
-        <div className="jornada-summary-card gradient-purple">
-          <span className="js-label">Efectivo esperado</span>
-          <span className="js-value">${totals.cash.toLocaleString()}</span>
-          <span className="js-sub">Debes entregar</span>
-        </div>
-        <div className="jornada-summary-card gradient-orange">
-          <span className="js-label">A crédito</span>
-          <span className="js-value">${totals.credit.toLocaleString()}</span>
-          <span className="js-sub">Saldo pendiente</span>
-        </div>
-      </div>
-
-      {/* ==========================================
-          DESGLOSE DE DINERO
-          ========================================== */}
-      {hasOrdersToday && (
-        <div className="jornada-section">
-          <h3>
-            <Icons.Money size={18} /> Desglose del día
-          </h3>
-          <div className="jornada-money-list">
-            <div className="jornada-money-row">
-              <span>💵 Efectivo</span>
-              <strong>${totals.cash.toLocaleString()}</strong>
-            </div>
-            <div className="jornada-money-row">
-              <span>📱 Nequi / Llave / Transferencia</span>
-              <strong>${totals.transfer.toLocaleString()}</strong>
-            </div>
-            <div className="jornada-money-row">
-              <span>💳 Créditos</span>
-              <strong>${totals.credit.toLocaleString()}</strong>
-            </div>
-            {totals.other > 0 && (
-              <div className="jornada-money-row">
-                <span>📌 Otros métodos</span>
-                <strong>${totals.other.toLocaleString()}</strong>
-              </div>
-            )}
-            <div className="jornada-money-total">
-              <span>Total del día</span>
-              <strong>${totals.total.toLocaleString()}</strong>
-            </div>
+      {/* ⚠️ ALERTA: pedidos sin registrar pago */}
+      {!closedToday && totals.unpaidOrdersCount > 0 && (
+        <div className="jornada-alert jornada-alert-warning">
+          <Icons.Warning size={20} />
+          <div>
+            <strong>
+              ⚠️ Tienes {totals.unpaidOrdersCount} pedido(s) sin registrar pago.
+            </strong>
+            <p style={{ margin: "4px 0 0 0" }}>
+              Ve al módulo Pedidos y registra el pago (efectivo, nequi, etc.) o
+              márcalo como crédito antes de cerrar tu jornada.
+            </p>
+            <button
+              onClick={() => navigate("/pedidos")}
+              style={{
+                marginTop: "10px",
+                padding: "8px 16px",
+                background: "#f59e0b",
+                color: "#fff",
+                border: "none",
+                borderRadius: "8px",
+                fontWeight: 700,
+                fontSize: "13px",
+                cursor: "pointer",
+              }}
+            >
+              Ir a Pedidos
+            </button>
           </div>
         </div>
       )}
 
-      {/* ==========================================
-          TABLERO ACTUAL (solo lectura)
-          ========================================== */}
+      {loadingOrders ? (
+        <div
+          className="jornada-section"
+          style={{ textAlign: "center", color: "#94a3b8" }}
+        >
+          <p>Cargando datos de tu jornada...</p>
+        </div>
+      ) : (
+        <>
+          <div className="jornada-summary-grid">
+            <div className="jornada-summary-card gradient-blue">
+              <span className="js-label">Pedidos entregados</span>
+              <span className="js-value">{ordersToday.length}</span>
+              <span className="js-sub">Hoy</span>
+            </div>
+            <div className="jornada-summary-card gradient-green">
+              <span className="js-label">Total vendido</span>
+              <span className="js-value">${totals.total.toLocaleString()}</span>
+              <span className="js-sub">Valor total</span>
+            </div>
+            <div className="jornada-summary-card gradient-purple">
+              <span className="js-label">Efectivo esperado</span>
+              <span className="js-value">${totals.cash.toLocaleString()}</span>
+              <span className="js-sub">Debes entregar</span>
+            </div>
+            <div className="jornada-summary-card gradient-orange">
+              <span className="js-label">A crédito</span>
+              <span className="js-value">
+                ${totals.credit.toLocaleString()}
+              </span>
+              <span className="js-sub">Saldo pendiente</span>
+            </div>
+          </div>
+
+          {hasOrdersToday && (
+            <div className="jornada-section">
+              <h3>
+                <Icons.Money size={18} /> Desglose del día
+              </h3>
+              <div className="jornada-money-list">
+                <div className="jornada-money-row">
+                  <span>💵 Efectivo cobrado</span>
+                  <strong>${totals.cash.toLocaleString()}</strong>
+                </div>
+                <div className="jornada-money-row">
+                  <span>📱 Nequi / Llave / Transferencia</span>
+                  <strong>${totals.transfer.toLocaleString()}</strong>
+                </div>
+                <div className="jornada-money-row">
+                  <span>💳 Créditos</span>
+                  <strong>${totals.credit.toLocaleString()}</strong>
+                </div>
+                {totals.other > 0 && (
+                  <div className="jornada-money-row">
+                    <span>📌 Otros métodos</span>
+                    <strong>${totals.other.toLocaleString()}</strong>
+                  </div>
+                )}
+                <div className="jornada-money-total">
+                  <span>Total del día</span>
+                  <strong>${totals.total.toLocaleString()}</strong>
+                </div>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
       <div className="jornada-section">
         <h3>
           <Icons.Package size={18} /> Tablero actual
@@ -246,47 +281,51 @@ export default function MyJourney() {
             </tbody>
           </table>
         )}
-        <p
-          style={{
-            fontSize: "12px",
-            color: "#94a3b8",
-            marginTop: "12px",
-            marginBottom: 0,
-          }}
-        >
-          ℹ️ El tablero lo gestiona planta o gerencia. Tú solo puedes verlo.
-        </p>
       </div>
 
-      {/* ==========================================
-          BOTÓN DE CIERRE
-          ========================================== */}
       {!closedToday && hasOrdersToday && (
         <div className="jornada-section">
           <button
             className="jornada-btn jornada-btn-success jornada-btn-big"
             onClick={() => navigate("/cerrar-jornada")}
+            disabled={totals.unpaidOrdersCount > 0}
+            style={{
+              opacity: totals.unpaidOrdersCount > 0 ? 0.5 : 1,
+              cursor: totals.unpaidOrdersCount > 0 ? "not-allowed" : "pointer",
+            }}
           >
             <Icons.Lock size={20} />
             Cerrar jornada
           </button>
-          <p
-            style={{
-              fontSize: "12px",
-              color: "#94a3b8",
-              textAlign: "center",
-              marginTop: "12px",
-            }}
-          >
-            Al cerrar, tu cuadre queda bloqueado y pasa a revisión de la
-            contadora.
-          </p>
+          {totals.unpaidOrdersCount > 0 ? (
+            <p
+              style={{
+                fontSize: "12px",
+                color: "#ef4444",
+                textAlign: "center",
+                marginTop: "12px",
+                fontWeight: 600,
+              }}
+            >
+              ⚠️ Debes registrar el pago o crédito de todos los pedidos antes de
+              cerrar.
+            </p>
+          ) : (
+            <p
+              style={{
+                fontSize: "12px",
+                color: "#94a3b8",
+                textAlign: "center",
+                marginTop: "12px",
+              }}
+            >
+              Al cerrar, tu cuadre queda bloqueado y pasa a revisión de la
+              contadora.
+            </p>
+          )}
         </div>
       )}
 
-      {/* ==========================================
-          BOTÓN PARA VER HISTORIAL
-          ========================================== */}
       <div className="jornada-section">
         <button
           className="jornada-btn jornada-btn-secondary jornada-btn-big"

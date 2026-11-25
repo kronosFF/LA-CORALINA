@@ -26,7 +26,7 @@
   padding: 0 16px;
 }
 
-.clients-page>h1 {
+.clients-page > h1 {
   font-size: clamp(24px, 4vw, 32px);
   font-weight: 800;
   margin-bottom: 24px;
@@ -42,7 +42,7 @@
   border: 1px solid var(--border);
 }
 
-.clients-form-card>h3 {
+.clients-form-card > h3 {
   font-size: 18px;
   font-weight: 700;
   margin-bottom: 20px;
@@ -59,8 +59,8 @@
   gap: 16px;
 }
 
-.clients-form>.clients-photo-container,
-.clients-form>.clients-btn-group {
+.clients-form > .clients-photo-container,
+.clients-form > .clients-btn-group {
   grid-column: 1 / -1;
 }
 
@@ -660,5 +660,292 @@
 
   .client-compact-name strong {
     font-size: 13px;
+  }
+}
+
+.clients-special-box {
+  grid-column: 1 / -1;
+  padding: 16px;
+  border-radius: 12px;
+}
+
+.clients-special-box.prices {
+  background: #eff6ff;
+  border: 1.5px solid #bfdbfe;
+}
+
+.clients-special-box.loyalty {
+  background: #fef3c7;
+  border: 1.5px solid #fcd34d;
+}
+
+.clients-special-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.clients-special-title {
+  font-size: 14px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.clients-special-box.prices .clients-special-title {
+  color: #1e40af;
+}
+
+.clients-special-box.loyalty .clients-special-title {
+  color: #92400e;
+}
+
+.clients-special-desc {
+  font-size: 12px;
+  margin: 4px 0 0 0;
+}
+
+.clients-special-box.prices .clients-special-desc {
+  color: #3b82f6;
+}
+
+.clients-special-box.loyalty .clients-special-desc {
+  color: #b45309;
+}
+
+.clients-special-toggle {
+  padding: 6px 12px;
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.clients-special-box.prices .clients-special-toggle {
+  background: #2563eb;
+}
+
+.clients-special-box.loyalty .clients-special-toggle {
+  background: #f59e0b;
+}
+
+.clients-special-body {
+  margin-top: 14px;
+}
+
+.clients-special-list {
+  margin-bottom: 12px;
+}
+
+.clients-special-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  background: #fff;
+  border-radius: 8px;
+  margin-bottom: 6px;
+  border: 1px solid #bfdbfe;
+  gap: 8px;
+}
+
+.clients-special-item-name {
+  font-size: 13px;
+  flex: 1;
+  min-width: 0;
+}
+
+.clients-special-item-price {
+  font-size: 13px;
+  font-weight: 700;
+  color: #1e40af;
+}
+
+.clients-special-remove {
+  background: transparent;
+  border: none;
+  color: #ef4444;
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 700;
+  padding: 0 4px;
+}
+
+.clients-special-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 8px;
+}
+
+.clients-special-form select,
+.clients-special-form input {
+  margin: 0;
+}
+
+.clients-special-form button {
+  padding: 10px 16px;
+  background: #16a34a;
+  color: #fff;
+  border: none;
+  border-radius: 10px;
+  font-weight: 700;
+  font-size: 13px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.clients-loyalty-card-box {
+  margin-top: 14px;
+  padding: 12px;
+  background: #fff;
+  border-radius: 10px;
+  border: 1px solid #fcd34d;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.clients-loyalty-card-info {
+  font-size: 13px;
+  color: #92400e;
+}
+
+.clients-loyalty-card-info strong {
+  color: #78350f;
+}
+
+.clients-loyalty-card-free {
+  color: #16a34a;
+  font-weight: 800;
+  margin-top: 4px;
+}
+
+.clients-loyalty-remove {
+  padding: 6px 12px;
+  background: transparent;
+  border: 1.5px solid #ef4444;
+  color: #ef4444;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.clients-loyalty-config {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+.clients-loyalty-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 8px;
+}
+
+.clients-loyalty-field label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #92400e;
+  display: block;
+  margin-bottom: 4px;
+}
+
+.clients-loyalty-save {
+  padding: 10px;
+  background: #16a34a;
+  color: #fff;
+  border: none;
+  border-radius: 10px;
+  font-weight: 700;
+  font-size: 13px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.clients-badge-blue {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.clients-badge-loyalty {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.clients-badge-loyalty.has-free {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.client-expanded-section {
+  margin-top: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+}
+
+.client-expanded-section.prices {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+}
+
+.client-expanded-section.loyalty {
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+}
+
+.client-expanded-section-title {
+  font-size: 12px;
+  font-weight: 700;
+  display: block;
+  margin-bottom: 6px;
+}
+
+.client-expanded-section.prices .client-expanded-section-title {
+  color: #1e40af;
+}
+
+.client-expanded-section.loyalty .client-expanded-section-title {
+  color: #92400e;
+}
+
+.client-expanded-section-body {
+  font-size: 12px;
+  color: #92400e;
+}
+
+.client-expanded-section-body.prices {
+  color: #1e40af;
+}
+
+.client-expanded-section-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 3px 0;
+}
+
+.client-expanded-section-free {
+  color: #15803d;
+  font-weight: 800;
+  margin-top: 4px;
+}
+
+@media (max-width: 640px) {
+  .clients-special-form {
+    grid-template-columns: 1fr;
+  }
+
+  .clients-loyalty-grid {
+    grid-template-columns: 1fr;
   }
 }

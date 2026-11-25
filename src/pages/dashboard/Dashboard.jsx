@@ -1,30 +1,50 @@
-import { useContext, useState, useMemo } from "react";
+import { useContext, useState, useMemo, useEffect, useCallback } from "react";
 import { OrderContext } from "../../context/OrderContext";
 import { ProductContext } from "../../context/ProductContext";
 import { AuthContext } from "../../context/AuthContext";
-import { EmptyBottleContext } from "../../context/EmptyBottleContext";
-import { ClientContext } from "../../context/ClientContext";
 import { AssignmentContext } from "../../context/AssignmentContext";
 import { CashClosingContext } from "../../context/CashClosingContext";
 import { ReceivableContext } from "../../context/ReceivableContext";
 import { useToast } from "../../context/ToastContext";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Link } from "react-router-dom";
+import { collection, getDocs } from "firebase/firestore";
+import { db } from "../../config/firebase";
 import Icons from "../../components/icons/Icons";
 import EmptyState from "../../components/EmptyState/EmptyState";
-import { formatDuration } from "../../hooks/formatTime";
+import { formatDuration, formatDateTime } from "../../hooks/formatTime";
+import { useDayOrders } from "../../hooks/useDayOrders";
 import "./Dashboard.css";
 
+// ==========================================
+// LINKS HACIA CADA MÓDULO
+// ==========================================
+const orderLink = (order) => `/pedidos?orden=${order.id}`;
+const stockLink = (productId) => `/stock?producto=${productId}`;
+const clientLink = (client) =>
+  `/clientes?buscar=${encodeURIComponent(client.name || "")}&cliente=${client.id}`;
+
+// Convierte una fecha (Timestamp, Date o string) a "YYYY-MM-DD" local
+const toDateKey = (value) => {
+  if (!value) return "";
+  const d = value?.toDate ? value.toDate() : new Date(value);
+  if (isNaN(d.getTime())) return "";
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+};
+
 export default function Dashboard() {
-  const { orders, getAllExpensesGrouped } = useContext(OrderContext);
+  const { getAllExpensesGrouped, getAllOrdersByDateRange } =
+    useContext(OrderContext);
   const { products, getStockMovements } = useContext(ProductContext);
   const { user, users } = useContext(AuthContext);
-  const { getAllDebts } = useContext(EmptyBottleContext);
-  const { getInactiveClients } = useContext(ClientContext);
   const { getGlobalDailySummary, getTodayKey } = useContext(AssignmentContext);
   const { pendingClosings, recentClosings } = useContext(CashClosingContext);
   const { getNoveltyClients, getTotals: getReceivableTotals } =
     useContext(ReceivableContext);
   const { addToast } = useToast();
+  const navigate = useNavigate();
 
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -32,6 +52,12 @@ export default function Dashboard() {
   const [filterSeller, setFilterSeller] = useState("");
 
   const [modal, setModal] = useState(null);
+
+  const [loadedOrders, setLoadedOrders] = useState([]);
+  const [loadingOrders, setLoadingOrders] = useState(false);
+
+  const [inactiveClients, setInactiveClients] = useState([]);
+  const [loadingClients, setLoadingClients] = useState(false);
 
   const isGerencia = user?.role === "gerencia";
   const isPlanta = user?.role === "planta";
@@ -41,87 +67,127 @@ export default function Dashboard() {
   const canSeeAdminSections = isGerencia || isPlanta;
   const canSeeInventory = isGerencia || isPlanta || isProduccion;
   const canSeeBoard = isGerencia || isPlanta || isVendedor;
+  const { dayOrders } = useDayOrders(getTodayKey(), canSeeBoard);
 
-  // ==========================================
-  // FILTRADO
-  // ==========================================
-  let filtered = [...orders];
+  const loadOrdersForDashboard = useCallback(async () => {
+    if (!user?.id) return;
+    setLoadingOrders(true);
 
-  if (isVendedor) {
-    filtered = filtered.filter((o) => o.sellerId === user.id);
-  }
+    try {
+      const today = new Date();
+      let start;
+      let end;
 
-  if (filterSeller && !isVendedor) {
-    filtered = filtered.filter((o) => o.sellerId === filterSeller);
-  }
-
-  if (startDate && endDate) {
-    filtered = filtered.filter((o) => {
-      if (!o.createdAt) return false;
-      try {
-        let d = o.createdAt?.toDate
-          ? o.createdAt.toDate()
-          : new Date(o.createdAt);
-        if (isNaN(d.getTime())) return false;
-        const s = new Date(startDate);
-        s.setHours(0, 0, 0, 0);
-        const e = new Date(endDate);
-        e.setHours(23, 59, 59, 999);
-        return d >= s && d <= e;
-      } catch {
-        return false;
+      if (startDate && endDate) {
+        start = new Date(startDate);
+        end = new Date(endDate);
+      } else if (startDate) {
+        start = new Date(startDate);
+        end = today;
+      } else if (endDate) {
+        start = new Date(endDate);
+        end = new Date(endDate);
+      } else {
+        start = new Date();
+        start.setDate(start.getDate() - 30);
+        end = today;
       }
-    });
-  } else if (startDate) {
-    filtered = filtered.filter((o) => {
-      if (!o.createdAt) return false;
-      try {
-        let d = o.createdAt?.toDate
-          ? o.createdAt.toDate()
-          : new Date(o.createdAt);
-        if (isNaN(d.getTime())) return false;
-        const s = new Date(startDate);
-        s.setHours(0, 0, 0, 0);
-        return d >= s;
-      } catch {
-        return false;
-      }
-    });
-  } else if (endDate) {
-    filtered = filtered.filter((o) => {
-      if (!o.createdAt) return false;
-      try {
-        let d = o.createdAt?.toDate
-          ? o.createdAt.toDate()
-          : new Date(o.createdAt);
-        if (isNaN(d.getTime())) return false;
-        const e = new Date(endDate);
-        e.setHours(23, 59, 59, 999);
-        return d <= e;
-      } catch {
-        return false;
-      }
-    });
-  }
 
-  if (hour) {
-    filtered = filtered.filter((o) => {
-      if (!o.createdAt) return false;
-      try {
-        let d = o.createdAt?.toDate
-          ? o.createdAt.toDate()
-          : new Date(o.createdAt);
-        if (isNaN(d.getTime())) return false;
-        return d.getHours().toString().padStart(2, "0") === hour;
-      } catch {
-        return false;
-      }
-    });
-  }
+      const data = await getAllOrdersByDateRange(start, end);
+      setLoadedOrders(data);
+    } catch (error) {
+      console.error("Error cargando pedidos del dashboard:", error);
+      setLoadedOrders([]);
+    }
 
-  // ==========================================
-  // MÉTRICAS
-  // ==========================================
+    setLoadingOrders(false);
+  }, [user, startDate, endDate, getAllOrdersByDateRange]);
+
+  useEffect(() => {
+    loadOrdersForDashboard();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startDate, endDate, user?.id]);
+
+  useEffect(() => {
+    if (!canSeeAdminSections) return;
+
+    const loadInactiveClients = async () => {
+      setLoadingClients(true);
+      try {
+        const snap = await getDocs(collection(db, "clients"));
+        const list = [];
+        const today = new Date();
+
+        snap.forEach((doc) => {
+          const c = doc.data();
+          const alertDays = Number(c.alertDays) || 0;
+
+          if (alertDays <= 0 || !c.lastOrderDate) return;
+
+          const lastDate = c.lastOrderDate?.toDate
+            ? c.lastOrderDate.toDate()
+            : new Date(c.lastOrderDate);
+
+          if (isNaN(lastDate.getTime())) return;
+
+          const daysDiff = Math.floor(
+            (today - lastDate) / (1000 * 60 * 60 * 24),
+          );
+
+          if (daysDiff >= alertDays) {
+            list.push({
+              id: doc.id,
+              name: c.name,
+              businessName: c.businessName || "",
+              phone: c.phone || "",
+              alertDays,
+              daysDiff,
+              lastOrderDate: lastDate,
+            });
+          }
+        });
+
+        list.sort((a, b) => b.daysDiff - a.daysDiff);
+        setInactiveClients(list);
+      } catch (error) {
+        console.error("Error cargando clientes inactivos:", error);
+      } finally {
+        setLoadingClients(false);
+      }
+    };
+
+    loadInactiveClients();
+  }, [canSeeAdminSections]);
+
+  const filtered = useMemo(() => {
+    let list = [...loadedOrders];
+
+    if (isVendedor) {
+      list = list.filter((o) => o.sellerId === user.id);
+    }
+
+    if (filterSeller && !isVendedor) {
+      list = list.filter((o) => o.sellerId === filterSeller);
+    }
+
+    if (hour) {
+      list = list.filter((o) => {
+        if (!o.createdAt) return false;
+        try {
+          const d = o.createdAt?.toDate
+            ? o.createdAt.toDate()
+            : new Date(o.createdAt);
+          if (isNaN(d.getTime())) return false;
+          return d.getHours().toString().padStart(2, "0") === hour;
+        } catch {
+          return false;
+        }
+      });
+    }
+
+    return list;
+  }, [loadedOrders, isVendedor, user, filterSeller, hour]);
+
   const delivered = filtered.filter((o) => o.status === "entregado");
   const totalSales = delivered.reduce((acc, o) => acc + (o.total || 0), 0);
   const totalOrders = filtered.length;
@@ -154,9 +220,6 @@ export default function Dashboard() {
     getTimeDiff(o, "preparacion", "entregado"),
   );
 
-  // ==========================================
-  // SEMÁFORO
-  // ==========================================
   const now = new Date();
   const getOrderColor = (order) => {
     if (order.status === "entregado" || order.status === "cancelado")
@@ -217,9 +280,6 @@ export default function Dashboard() {
   const totalSemaforo = verdes.length + amarillos.length + rojos.length || 1;
   const pct = (n) => Math.round((n / totalSemaforo) * 100);
 
-  // ==========================================
-  // HISTÓRICO
-  // ==========================================
   const getHistoricalColor = (order) => {
     if (order.status !== "entregado" && order.status !== "cancelado")
       return null;
@@ -268,9 +328,6 @@ export default function Dashboard() {
   const totalHistorico = finishedOrders.length || 1;
   const pctHist = (n) => Math.round((n / totalHistorico) * 100);
 
-  // ==========================================
-  // RANKING
-  // ==========================================
   const salesBySeller = {};
   delivered.forEach((o) => {
     if (!salesBySeller[o.sellerName])
@@ -286,8 +343,6 @@ export default function Dashboard() {
     }))
     .sort((a, b) => b.total - a.total);
 
-  const bottleDebts = getAllDebts(users, orders);
-  const inactiveClients = getInactiveClients();
   const groupedExpenses = getAllExpensesGrouped();
   const expenseCategories = {
     gasolina: "Gasolina",
@@ -297,16 +352,15 @@ export default function Dashboard() {
     otros: "Otros",
   };
 
-  const boardSummary = canSeeBoard ? getGlobalDailySummary(getTodayKey()) : [];
+  const boardSummary = canSeeBoard
+    ? getGlobalDailySummary(dayOrders, getTodayKey())
+    : [];
 
   const noveltyClients = canSeeAdminSections ? getNoveltyClients() : [];
   const receivableTotals = canSeeAdminSections
     ? getReceivableTotals()
     : { totalBalance: 0, overdueAmount: 0 };
 
-  // ==========================================
-  // HELPERS
-  // ==========================================
   const clearFilters = () => {
     setStartDate("");
     setEndDate("");
@@ -317,8 +371,12 @@ export default function Dashboard() {
 
   const shortId = (order) => order.numericId || order.id.slice(-6);
   const sellerName = (order) => order.sellerName || "Sin asignar";
-  const clientName = (order) => order.clientData?.name || order.client || "—";
+  const clientName = (order) =>
+    order.clientData?.businessName
+      ? `${order.clientData.name} (${order.clientData.businessName})`
+      : order.clientData?.name || order.client || "—";
 
+  // Lista de pedidos: cada fila lleva link directo al pedido en su módulo
   const openOrderListModal = (
     title,
     subtitle,
@@ -330,6 +388,7 @@ export default function Dashboard() {
       subtitle,
       columns: [
         { key: "id", label: "Pedido" },
+        { key: "date", label: "Fecha y hora" },
         { key: "client", label: "Cliente" },
         { key: "seller", label: "Vendedor" },
         { key: "total", label: "Total" },
@@ -338,7 +397,9 @@ export default function Dashboard() {
       ],
       rows: ordersList.map((o) => {
         const row = {
+          to: orderLink(o),
           id: `#${shortId(o)}`,
+          date: formatDateTime(o.createdAt),
           client: clientName(o),
           seller: sellerName(o),
           total: `$${(o.total || 0).toLocaleString()}`,
@@ -372,21 +433,21 @@ export default function Dashboard() {
     });
   };
 
-  // ==========================================
-  // MODALES
-  // ==========================================
   const handleKPISales = () => {
     setModal({
       title: "Ventas del período",
       subtitle: `Total: $${totalSales.toLocaleString()} en ${delivered.length} pedidos entregados`,
       columns: [
         { key: "id", label: "Pedido" },
+        { key: "date", label: "Fecha y hora" },
         { key: "client", label: "Cliente" },
         { key: "seller", label: "Vendedor" },
         { key: "total", label: "Total" },
       ],
       rows: delivered.map((o) => ({
+        to: orderLink(o),
         id: `#${shortId(o)}`,
+        date: formatDateTime(o.createdAt),
         client: clientName(o),
         seller: sellerName(o),
         total: `$${(o.total || 0).toLocaleString()}`,
@@ -534,6 +595,7 @@ export default function Dashboard() {
       subtitle: `${ordersList.length} pedidos — Clientes únicos: ${clients.size}`,
       columns: [
         { key: "id", label: "Pedido" },
+        { key: "date", label: "Fecha y hora" },
         { key: "client", label: "Cliente" },
         { key: "total", label: "Total" },
         { key: "totalTime", label: "Tiempo Total" },
@@ -541,7 +603,9 @@ export default function Dashboard() {
       rows: ordersList.map((o) => {
         const t = getTimeDiff(o, "preparacion", "entregado");
         return {
+          to: orderLink(o),
           id: `#${shortId(o)}`,
+          date: formatDateTime(o.createdAt),
           client: clientName(o),
           total: `$${(o.total || 0).toLocaleString()}`,
           totalTime: t ? formatDuration(Math.floor(t / 1000)) : "—",
@@ -564,9 +628,10 @@ export default function Dashboard() {
     });
   };
 
-  const handleExpenseCategory = (sellerName, categoryKey, expensesList) => {
+  // Gastos: cada fila lleva al gasto en el módulo Gastos (vendedor + día + resaltado)
+  const handleExpenseCategory = (sellerNameParam, categoryKey, expensesList) => {
     setModal({
-      title: `💰 ${expenseCategories[categoryKey] || categoryKey} — ${sellerName}`,
+      title: `💰 ${expenseCategories[categoryKey] || categoryKey} — ${sellerNameParam}`,
       subtitle: `${expensesList.length} gastos — Total: $${expensesList
         .reduce((a, e) => a + (e.amount || 0), 0)
         .toLocaleString()}`,
@@ -577,6 +642,8 @@ export default function Dashboard() {
         { key: "comment", label: "Comentario" },
       ],
       rows: expensesList.map((e) => ({
+        to: `/gastos?vendedor=${e.sellerId}&fecha=${toDateKey(e.date)}&gasto=${e.id}`,
+        date: formatDateTime(e.date),
         concept: e.concept,
         amount: `$${(e.amount || 0).toLocaleString()}`,
         date:
@@ -588,54 +655,7 @@ export default function Dashboard() {
     });
   };
 
-  const handleInactiveClient = (client, lastOrder) => {
-    setModal({
-      title: `😴 ${client.name}`,
-      subtitle: `Lleva ${client.daysInactive} días sin pedir (alerta configurada: cada ${client.expectedDays} días)`,
-      columns: [
-        { key: "field", label: "Dato" },
-        { key: "value", label: "Valor" },
-      ],
-      rows: [
-        { field: "📞 Teléfono", value: client.phone || "—" },
-        { field: "📧 Email", value: client.email || "—" },
-        { field: "📍 Dirección", value: client.address || "—" },
-        {
-          field: "📅 Último pedido",
-          value:
-            client.lastOrderDate?.toDate?.().toLocaleDateString() ||
-            (client.lastOrderDate
-              ? new Date(client.lastOrderDate).toLocaleDateString()
-              : "Nunca"),
-        },
-        { field: "👤 Último vendedor", value: lastOrder?.sellerName || "—" },
-        {
-          field: "💵 Último monto",
-          value: lastOrder
-            ? `$${(lastOrder.total || 0).toLocaleString()}`
-            : "—",
-        },
-        { field: "⏱️ Días inactivo", value: `${client.daysInactive} días` },
-      ],
-      actions: [
-        {
-          label: "🛒 Crear pedido",
-          onClick: () => {
-            navigate("/crear");
-            setModal(null);
-          },
-        },
-        {
-          label: "👥 Ver clientes",
-          onClick: () => {
-            navigate("/clientes");
-            setModal(null);
-          },
-        },
-      ],
-    });
-  };
-
+  // Stock: cada movimiento lleva al historial de ese producto en Stock
   const handleStockProduct = async (product) => {
     const movements = await getStockMovements({ productId: product.id });
     const recent = movements.slice(0, 10);
@@ -653,54 +673,29 @@ export default function Dashboard() {
       rows:
         recent.length === 0
           ? [
-              {
-                type: "—",
-                qty: "—",
-                user: "—",
-                date: "Sin movimientos",
-                comment: "—",
-              },
-            ]
+            {
+              type: "—",
+              qty: "—",
+              user: "—",
+              date: "Sin movimientos",
+              comment: "—",
+            },
+          ]
           : recent.map((m) => ({
-              type: m.type === "entrada" ? "📥 Entrada" : "📤 Salida",
-              qty: `${m.type === "entrada" ? "+" : "-"}${m.quantity}`,
-              user: m.userName || "—",
-              date:
-                m.date?.toDate?.().toLocaleString() ||
-                new Date(m.date).toLocaleString(),
-              comment: m.comment || "—",
-            })),
+            to: stockLink(product.id),
+            type: m.type === "entrada" ? "📥 Entrada" : "📤 Salida",
+            qty: `${m.type === "entrada" ? "+" : "-"}${m.quantity}`,
+            user: m.userName || "—",
+            date:
+              m.date?.toDate?.().toLocaleString() ||
+              new Date(m.date).toLocaleString(),
+            comment: m.comment || "—",
+          })),
       actions: [
         {
           label: "📦 Ir a Stock",
           onClick: () => {
-            navigate("/stock");
-            setModal(null);
-          },
-        },
-      ],
-      searchable: false,
-    });
-  };
-
-  const handleBottleDebt = (debt) => {
-    setModal({
-      title: `🥤 Deuda de botellones — ${debt.sellerName}`,
-      subtitle: `Vendidos: ${debt.totalSold} · Reportados: ${debt.totalReported} · Debe: ${debt.debt}`,
-      columns: [
-        { key: "field", label: "Dato" },
-        { key: "value", label: "Valor" },
-      ],
-      rows: [
-        { field: "🛒 Total vendidos", value: debt.totalSold },
-        { field: "↩️ Total reportados", value: debt.totalReported },
-        { field: "⚠️ Deuda actual", value: debt.debt },
-      ],
-      actions: [
-        {
-          label: "📦 Ir a Stock",
-          onClick: () => {
-            navigate("/stock");
+            navigate(stockLink(product.id));
             setModal(null);
           },
         },
@@ -716,15 +711,16 @@ export default function Dashboard() {
       columns: [
         { key: "product", label: "Producto" },
         { key: "assigned", label: "Asignado" },
-        { key: "returned", label: "Devuelto" },
         { key: "sold", label: "Vendido" },
+        { key: "enPoder", label: "En poder" },
         { key: "value", label: "Valor" },
       ],
       rows: seller.products.map((p) => ({
+        to: "/tablero",
         product: p.name,
         assigned: p.assigned,
-        returned: p.returned,
         sold: p.sold,
+        enPoder: p.assigned - p.returned - p.committed,
         value: `$${(p.sold * (p.price || 0)).toLocaleString()}`,
       })),
       actions: [
@@ -753,6 +749,7 @@ export default function Dashboard() {
         .toLocaleString()}`,
       columns: [
         { key: "id", label: "Pedido" },
+        { key: "date", label: "Fecha y hora" },
         { key: "client", label: "Cliente" },
         { key: "seller", label: "Vendedor" },
         { key: "total", label: "Total" },
@@ -760,7 +757,9 @@ export default function Dashboard() {
         { key: "debt", label: "Debe" },
       ],
       rows: credits.map((o) => ({
+        to: orderLink(o),
         id: `#${shortId(o)}`,
+        date: formatDateTime(o.createdAt),
         client: clientName(o),
         seller: sellerName(o),
         total: `$${(o.total || 0).toLocaleString()}`,
@@ -783,6 +782,7 @@ export default function Dashboard() {
         { key: "severity", label: "Severidad" },
       ],
       rows: lowStock.map((p) => ({
+        to: stockLink(p.id),
         product: p.name,
         stock: p.stock || 0,
         price: `$${(p.price || 0).toLocaleString()}`,
@@ -793,6 +793,40 @@ export default function Dashboard() {
           label: "📦 Ir a Stock",
           onClick: () => {
             navigate("/stock");
+            setModal(null);
+          },
+        },
+      ],
+      searchable: true,
+    });
+  };
+
+  const handleInactiveClientsClick = () => {
+    setModal({
+      title: "🕒 Clientes inactivos",
+      subtitle: `${inactiveClients.length} clientes que han superado su límite de días sin comprar`,
+      columns: [
+        { key: "name", label: "Cliente" },
+        { key: "business", label: "Establecimiento" },
+        { key: "phone", label: "Teléfono" },
+        { key: "alert", label: "Alerta" },
+        { key: "days", label: "Días sin pedir" },
+        { key: "lastDate", label: "Último pedido" },
+      ],
+      rows: inactiveClients.map((c) => ({
+        to: clientLink(c),
+        name: c.name,
+        business: c.businessName || "—",
+        phone: c.phone || "—",
+        alert: `Cada ${c.alertDays} días`,
+        days: `${c.daysDiff} días`,
+        lastDate: c.lastOrderDate.toLocaleDateString(),
+      })),
+      actions: [
+        {
+          label: "👥 Ir a Clientes",
+          onClick: () => {
+            navigate("/clientes");
             setModal(null);
           },
         },
@@ -817,19 +851,16 @@ export default function Dashboard() {
 
   const lowStockProducts = products.filter((p) => (p.stock || 0) <= 15);
 
-  // ==========================================
-  // RENDER
-  // ==========================================
   return (
     <div className="dashboard-page">
       <h1>Dashboard</h1>
 
-      {/* BANNER DE ALERTAS */}
       {canSeeAdminSections &&
         (rojos.length > 0 ||
           lowStockProducts.length > 0 ||
           pendingClosings.length > 0 ||
-          noveltyClients.length > 0) && (
+          noveltyClients.length > 0 ||
+          inactiveClients.length > 0) && (
           <div className="dash-alert-banner">
             <div className="dash-alert-icon">🚨</div>
             <div className="dash-alert-content">
@@ -877,12 +908,76 @@ export default function Dashboard() {
                     </button>
                   </li>
                 )}
+                {inactiveClients.length > 0 && (
+                  <li>
+                    <button
+                      className="dash-alert-link"
+                      onClick={handleInactiveClientsClick}
+                    >
+                      {inactiveClients.length} cliente(s) inactivo(s) que no
+                      piden desde hace días
+                    </button>
+                  </li>
+                )}
               </ul>
             </div>
           </div>
         )}
 
-      {/* TABLERO EN VIVO */}
+      {/* SECCIÓN DE CLIENTES INACTIVOS EN CARDS */}
+      {canSeeAdminSections && inactiveClients.length > 0 && (
+        <div className="dash-section">
+          <h3>🔍 Filtros</h3>
+          <div className="dash-section-header">
+            <h3>
+              <Icons.Users size={18} /> Clientes sin pedir hace tiempo
+            </h3>
+            <button
+              className="dash-section-link"
+              onClick={() => navigate("/clientes")}
+            >
+              Ver todos los clientes →
+            </button>
+          </div>
+
+          <div className="dash-grid-small">
+            {inactiveClients.slice(0, 6).map((client) => (
+              <div
+                key={client.id}
+                className="dash-inactive-glow clickable"
+                onClick={() => navigate(clientLink(client))}
+                style={{ cursor: "pointer" }}
+              >
+                <div className="info">
+                  <strong>{client.name}</strong>
+                  {client.businessName && (
+                    <div className="sub">🏪 {client.businessName}</div>
+                  )}
+                  <div className="sub">📞 {client.phone}</div>
+                  <div className="sub">
+                    Alerta: cada {client.alertDays} días
+                  </div>
+                </div>
+                <div className="days">
+                  <span className="count">{client.daysDiff}d</span>
+                  <span className="label">Sin pedir</span>
+                </div>
+              </div>
+            ))}
+          </div>
+          {inactiveClients.length > 6 && (
+            <div style={{ marginTop: "14px", textAlign: "right" }}>
+              <button
+                className="dash-section-link"
+                onClick={handleInactiveClientsClick}
+              >
+                Ver los {inactiveClients.length} clientes inactivos →
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {canSeeBoard && (
         <div className="dash-section">
           <div className="dash-section-header">
@@ -955,7 +1050,6 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* FILTROS */}
       <div className="dash-section">
         <h3>🔍 Filtros</h3>
         <div className="dash-filters">
@@ -1023,13 +1117,17 @@ export default function Dashboard() {
             Rango:{" "}
             {startDate
               ? new Date(startDate).toLocaleDateString()
-              : "Desde siempre"}{" "}
+              : "Hace 30 días"}{" "}
             → {endDate ? new Date(endDate).toLocaleDateString() : "Hoy"}
+          </div>
+        )}
+        {loadingOrders && (
+          <div className="dash-filter-summary dash-filter-loading">
+            ⏳ Cargando pedidos...
           </div>
         )}
       </div>
 
-      {/* KPI VENTAS */}
       <div className="dash-section">
         <h3>
           <Icons.Money size={18} /> Ventas y tiempos
@@ -1076,7 +1174,6 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* SEMÁFORO ACTUAL */}
       <div className="dash-section">
         <h3>
           <Icons.Clock size={18} /> Estado actual de pedidos (En curso)
@@ -1108,7 +1205,6 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* HISTORIAL EFICIENCIA */}
       <div className="dash-section">
         <h3>
           <Icons.Check size={18} /> Historial de Eficiencia (Finalizados)
@@ -1151,7 +1247,6 @@ export default function Dashboard() {
         )}
       </div>
 
-      {/* CLIENTES CON NOVEDAD EN CARTERA */}
       {canSeeAdminSections && noveltyClients.length > 0 && (
         <div className="dash-section">
           <h3>
@@ -1210,7 +1305,6 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* CUADRES DE JORNADA */}
       {canSeeAdminSections && (
         <div className="dash-section">
           <h3>
@@ -1233,35 +1327,14 @@ export default function Dashboard() {
               </div>
             </button>
           ) : (
-            <div
-              style={{
-                padding: "16px 20px",
-                background: "#f0fdf4",
-                border: "1.5px solid #86efac",
-                borderRadius: "12px",
-                color: "#15803d",
-                fontSize: "13px",
-                fontWeight: 600,
-                marginBottom: "16px",
-              }}
-            >
+            <div className="dash-success-box">
               ✅ No hay cuadres pendientes de aprobar
             </div>
           )}
 
           {recentClosings.length > 0 && (
             <>
-              <h4
-                style={{
-                  fontSize: "13px",
-                  fontWeight: 700,
-                  color: "#475569",
-                  marginTop: "16px",
-                  marginBottom: "10px",
-                }}
-              >
-                Últimos cuadres
-              </h4>
+              <h4 className="dash-recent-title">Últimos cuadres</h4>
               <div className="dash-grid-small">
                 {recentClosings.slice(0, 6).map((c) => {
                   const isApproved = c.status === "aprobado";
@@ -1275,58 +1348,27 @@ export default function Dashboard() {
                       onClick={() => navigate(`/cuadres/${c.id}`)}
                       style={{ cursor: "pointer", textAlign: "left" }}
                     >
-                      <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          marginBottom: "6px",
-                        }}
-                      >
-                        <strong style={{ fontSize: "13px" }}>
-                          {c.sellerName}
-                        </strong>
+                      <div className="dash-closing-header">
+                        <strong>{c.sellerName}</strong>
                         <span
-                          style={{
-                            fontSize: "10px",
-                            padding: "2px 8px",
-                            borderRadius: "12px",
-                            fontWeight: 700,
-                            background: isApproved
-                              ? "#dcfce7"
-                              : isRejected
-                                ? "#fee2e2"
-                                : "#fef3c7",
-                            color: isApproved
-                              ? "#15803d"
-                              : isRejected
-                                ? "#b91c1c"
-                                : "#92400e",
-                          }}
+                          className={`dash-closing-badge ${isApproved
+                            ? "approved"
+                            : isRejected
+                              ? "rejected"
+                              : "pending"
+                            }`}
                         >
                           {isApproved ? "✅" : isRejected ? "❌" : "⏳"}
                         </span>
                       </div>
-                      <div
-                        style={{
-                          fontSize: "11px",
-                          color: "#94a3b8",
-                          marginBottom: "4px",
-                        }}
-                      >
-                        📅 {c.date}
-                      </div>
-                      <div style={{ fontSize: "12px", color: "#475569" }}>
+                      <div className="dash-closing-date">📅 {c.date}</div>
+                      <div className="dash-closing-cash">
                         💵 ${(c.cashDelivered || 0).toLocaleString()}
                       </div>
                       {hasDiff && (
                         <div
-                          style={{
-                            fontSize: "11px",
-                            fontWeight: 700,
-                            marginTop: "4px",
-                            color: c.cashDifference < 0 ? "#ef4444" : "#16a34a",
-                          }}
+                          className={`dash-closing-diff ${c.cashDifference < 0 ? "bad" : "good"
+                            }`}
                         >
                           {c.cashDifference < 0 ? "Faltó" : "Sobró"} $
                           {Math.abs(c.cashDifference).toLocaleString()}
@@ -1357,7 +1399,6 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* CRÉDITOS PENDIENTES */}
       {pendingCreditsCount > 0 && canSeeAdminSections && (
         <div className="dash-section">
           <h3>
@@ -1379,7 +1420,6 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* RANKING */}
       {canSeeAdminSections && (
         <div className="dash-section">
           <h3>
@@ -1405,7 +1445,6 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* GASTOS */}
       {canSeeAdminSections && Object.keys(groupedExpenses).length > 0 && (
         <div className="dash-section">
           <h3>
@@ -1418,6 +1457,7 @@ export default function Dashboard() {
             {Object.entries(groupedExpenses).map(([sellerId, data]) => (
               <ExpenseCard
                 key={sellerId}
+                sellerId={sellerId}
                 name={data.sellerName}
                 total={data.total}
                 expenses={data.expenses}
@@ -1425,47 +1465,17 @@ export default function Dashboard() {
                 onCategoryClick={(catKey, list) =>
                   handleExpenseCategory(data.sellerName, catKey, list)
                 }
+                onExpenseClick={(exp) =>
+                  navigate(
+                    `/gastos?vendedor=${exp.sellerId}&fecha=${toDateKey(exp.date)}&gasto=${exp.id}`,
+                  )
+                }
               />
             ))}
           </div>
         </div>
       )}
 
-      {/* CLIENTES INACTIVOS */}
-      {canSeeAdminSections && inactiveClients.length > 0 && (
-        <div className="dash-section">
-          <h3>
-            <Icons.User size={18} /> Clientes inactivos
-            <span className="dash-section-hint">(clic para ver detalle)</span>
-          </h3>
-          {inactiveClients.map((client) => {
-            const lastOrder = orders
-              .filter(
-                (o) =>
-                  o.clientId === client.id || o.clientData?.id === client.id,
-              )
-              .sort((a, b) => {
-                let dA = a.createdAt?.toDate
-                  ? a.createdAt.toDate()
-                  : new Date(a.createdAt);
-                let dB = b.createdAt?.toDate
-                  ? b.createdAt.toDate()
-                  : new Date(b.createdAt);
-                return dB - dA;
-              })[0];
-            return (
-              <ClientInactiveCard
-                key={client.id}
-                client={client}
-                lastOrder={lastOrder}
-                onClick={() => handleInactiveClient(client, lastOrder)}
-              />
-            );
-          })}
-        </div>
-      )}
-
-      {/* STOCK */}
       {canSeeInventory && (
         <div className="dash-section">
           <h3>
@@ -1496,52 +1506,16 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* DEUDAS BOTELLONES */}
-      {canSeeInventory && (
-        <div className="dash-section">
-          <h3>
-            <Icons.Package size={18} /> Deudas de botellones vacíos
-            <span className="dash-section-hint">(clic para ver detalle)</span>
-          </h3>
-          {bottleDebts.length === 0 ? (
-            <EmptyState
-              icon={<Icons.Info size={32} />}
-              title="Sin deudas"
-              description="No hay deudas de botellones."
-            />
-          ) : (
-            <div className="dash-grid-small">
-              {bottleDebts.map((debt) => (
-                <DebtCardDot
-                  key={debt.sellerId}
-                  sellerName={debt.sellerName}
-                  totalSold={debt.totalSold}
-                  totalReported={debt.totalReported}
-                  debt={debt.debt}
-                  onClick={() => handleBottleDebt(debt)}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* MODAL */}
       {modal && <UnifiedModal data={modal} onClose={() => setModal(null)} />}
     </div>
   );
 }
 
-// ============================================
-// COMPONENTES AUXILIARES
-// ============================================
-
 function KPICard({ title, value, gradient, icon, onClick }) {
   return (
     <div
-      className={`dash-card-gradient-kpi ${gradient} ${
-        onClick ? "clickable" : ""
-      }`}
+      className={`dash-card-gradient-kpi ${gradient} ${onClick ? "clickable" : ""
+        }`}
       onClick={onClick}
     >
       <div className="kpi-icon">{icon}</div>
@@ -1584,9 +1558,8 @@ function CardDot({ title, value, icon, color = "blue", onClick, pulse }) {
   };
   return (
     <div
-      className={`dash-card-dot ${colors[color] || "dot-blue"} ${
-        onClick ? "clickable" : ""
-      } ${pulse ? "pulse" : ""}`}
+      className={`dash-card-dot ${colors[color] || "dot-blue"} ${onClick ? "clickable" : ""
+        } ${pulse ? "pulse" : ""}`}
       onClick={onClick}
     >
       <div className="card-icon">{icon}</div>
@@ -1634,7 +1607,14 @@ function RankingCard({ seller, total, index, onClick }) {
   );
 }
 
-function ExpenseCard({ name, total, expenses, categories, onCategoryClick }) {
+function ExpenseCard({
+  name,
+  total,
+  expenses,
+  categories,
+  onCategoryClick,
+  onExpenseClick,
+}) {
   const [expanded, setExpanded] = useState(false);
   const initials = name
     .split(" ")
@@ -1672,15 +1652,7 @@ function ExpenseCard({ name, total, expenses, categories, onCategoryClick }) {
         <div className="seller-initials">{initials}</div>
         <span className="seller-name">{name}</span>
         <span className="total-amount">${total.toLocaleString()}</span>
-        <span
-          style={{
-            color: "rgba(255,255,255,0.6)",
-            fontSize: "18px",
-            marginLeft: "8px",
-          }}
-        >
-          {expanded ? "▲" : "▼"}
-        </span>
+        <span className="expense-chevron">{expanded ? "▲" : "▼"}</span>
       </div>
       <div className="expense-body">
         <div className="expense-tags">
@@ -1705,13 +1677,24 @@ function ExpenseCard({ name, total, expenses, categories, onCategoryClick }) {
           <div className="expense-history">
             <h5>Últimos gastos</h5>
             {recentExpenses.length === 0 ? (
-              <p style={{ fontSize: "12px", color: "#94a3b8" }}>
-                No hay gastos registrados
-              </p>
+              <p className="dash-empty-text">No hay gastos registrados</p>
             ) : (
               recentExpenses.map((exp, idx) => (
-                <div key={idx} className="expense-history-row">
-                  <span style={{ color: "#475569" }}>
+                <div
+                  key={idx}
+                  className="expense-history-row"
+                  onClick={() => onExpenseClick && onExpenseClick(exp)}
+                  style={{ cursor: "pointer" }}
+                  title="Ir a este gasto"
+                >
+                  <span
+                    className="dash-expense-concept"
+                    style={{
+                      color: "#2563eb",
+                      fontWeight: 600,
+                      textDecoration: "underline",
+                    }}
+                  >
                     {exp.concept}
                     <span className="expense-history-cat">
                       {categories[exp.category] || exp.category}
@@ -1733,31 +1716,6 @@ function ExpenseCard({ name, total, expenses, categories, onCategoryClick }) {
   );
 }
 
-function ClientInactiveCard({ client, lastOrder, onClick }) {
-  return (
-    <div className="dash-inactive-glow clickable" onClick={onClick}>
-      <div className="info">
-        <strong>{client.name}</strong>
-        <div className="sub">
-          📞 {client.phone}
-          {lastOrder?.sellerName && ` • Último: ${lastOrder.sellerName}`}
-        </div>
-        <div className="sub">
-          📅 Último pedido:{" "}
-          {client.lastOrderDate?.toDate?.().toLocaleDateString() ||
-            (client.lastOrderDate
-              ? new Date(client.lastOrderDate).toLocaleDateString()
-              : "Nunca")}
-        </div>
-      </div>
-      <div className="days">
-        <span className="count">{client.daysInactive} días</span>
-        <span className="label">Alerta cada {client.expectedDays}d</span>
-      </div>
-    </div>
-  );
-}
-
 function StockCard({ name, stock, price, onClick }) {
   const colorClass =
     stock <= 5 ? "text-danger" : stock <= 15 ? "text-warning" : "text-success";
@@ -1774,39 +1732,22 @@ function StockCard({ name, stock, price, onClick }) {
   );
 }
 
-function DebtCardDot({ sellerName, totalSold, totalReported, debt, onClick }) {
-  return (
-    <div
-      className={`dash-debt-dot ${debt > 0 ? "dot-danger" : "dot-success"} ${
-        onClick ? "clickable" : ""
-      }`}
-      onClick={onClick}
-      style={{ cursor: "pointer" }}
-    >
-      <div className="content">
-        <h4>{sellerName}</h4>
-        <p>
-          Vendidos: <strong>{totalSold}</strong>
-        </p>
-        <p>
-          Reportados: <strong>{totalReported}</strong>
-        </p>
-        <p className={`status ${debt > 0 ? "text-danger" : "text-success"}`}>
-          {debt > 0 ? `Debe: ${debt}` : "Sin deuda"}
-        </p>
-      </div>
-    </div>
-  );
-}
-
 function UnifiedModal({ data, onClose }) {
+  const navigate = useNavigate();
   const [search, setSearch] = useState("");
+
+  const hasLinks = useMemo(
+    () => data.rows.some((row) => !!row.to),
+    [data.rows],
+  );
 
   const filteredRows = useMemo(() => {
     if (!data.searchable || !search.trim()) return data.rows;
     const term = search.toLowerCase().trim();
     return data.rows.filter((row) =>
-      Object.values(row).some((v) => String(v).toLowerCase().includes(term)),
+      Object.entries(row).some(
+        ([key, v]) => key !== "to" && String(v).toLowerCase().includes(term),
+      ),
     );
   }, [data.rows, data.searchable, search]);
 
@@ -1847,6 +1788,21 @@ function UnifiedModal({ data, onClose }) {
 
         {data.extraContent}
 
+        {hasLinks && (
+          <div
+            style={{
+              padding: "8px 24px",
+              fontSize: "12px",
+              color: "#2563eb",
+              fontWeight: 600,
+              background: "#eff6ff",
+              borderBottom: "1px solid #bfdbfe",
+            }}
+          >
+            🔗 Haz clic en una fila para ir directamente a su módulo
+          </div>
+        )}
+
         <div className="dash-modal-table-wrapper">
           {filteredRows.length === 0 ? (
             <EmptyState
@@ -1865,9 +1821,29 @@ function UnifiedModal({ data, onClose }) {
               </thead>
               <tbody>
                 {filteredRows.map((row, idx) => (
-                  <tr key={idx}>
-                    {data.columns.map((c) => (
-                      <td key={c.key}>{row[c.key] ?? "—"}</td>
+                  <tr
+                    key={idx}
+                    onClick={row.to ? () => navigate(row.to) : undefined}
+                    style={row.to ? { cursor: "pointer" } : undefined}
+                  >
+                    {data.columns.map((c, colIndex) => (
+                      <td key={c.key}>
+                        {colIndex === 0 && row.to ? (
+                          <Link
+                            to={row.to}
+                            onClick={(e) => e.stopPropagation()}
+                            style={{
+                              color: "#2563eb",
+                              fontWeight: 700,
+                              textDecoration: "underline",
+                            }}
+                          >
+                            {row[c.key] ?? "—"}
+                          </Link>
+                        ) : (
+                          (row[c.key] ?? "—")
+                        )}
+                      </td>
                     ))}
                   </tr>
                 ))}

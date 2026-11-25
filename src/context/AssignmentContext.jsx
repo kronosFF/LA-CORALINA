@@ -2,17 +2,17 @@ import React, { createContext, useState, useEffect, useRef } from "react";
 import {
   collection,
   addDoc,
-  updateDoc,
   doc,
   query,
   where,
   onSnapshot,
+  getDocs,
+  runTransaction,
 } from "firebase/firestore";
 import { db } from "../config/firebase";
 
 export const AssignmentContext = createContext();
 
-// Utilidad: devuelve la fecha en formato YYYY-MM-DD (local)
 const getTodayKey = (dateObj = new Date()) => {
   const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
   const year = d.getFullYear();
@@ -21,213 +21,366 @@ const getTodayKey = (dateObj = new Date()) => {
   return `${year}-${month}-${day}`;
 };
 
+const toMillis = (value) => {
+  if (!value) return 0;
+  if (value.toDate) return value.toDate().getTime();
+  const t = new Date(value).getTime();
+  return isNaN(t) ? 0 : t;
+};
+
+const sortNewestFirst = (list) =>
+  list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+
+const emptyProduct = (src) => ({
+  productId: src.productId,
+  name: src.name,
+  price: src.price,
+  assigned: 0,
+  returned: 0,
+  sold: 0, // solo pedidos entregados
+  committed: 0, // todos los pedidos no cancelados
+});
+
+// Suma asignado y devuelto por producto de varias cargas
+const aggregateItems = (loads) => {
+  const map = new Map();
+  loads.forEach((load) => {
+    (load.items || []).forEach((item) => {
+      if (!map.has(item.productId)) {
+        map.set(item.productId, {
+          productId: item.productId,
+          name: item.name,
+          price: item.price,
+          assignedQty: 0,
+          returnedQty: 0,
+        });
+      }
+      const current = map.get(item.productId);
+      current.assignedQty += item.assignedQty || 0;
+      current.returnedQty += item.returnedQty || 0;
+    });
+  });
+  return Array.from(map.values());
+};
+
 export function AssignmentProvider({ children }) {
-  // 🗓️ Fecha activa — por defecto hoy
   const [activeDate, setActiveDate] = useState(getTodayKey());
+  const [todayKey, setTodayKey] = useState(getTodayKey());
 
-  // 📦 Cache de días consultados: { "2026-09-26": [loads...] }
-  const [loadsByDate, setLoadsByDate] = useState({});
+  // Cargas de HOY: siempre en vivo, sin importar qué fecha esté viendo el tablero
+  const [todayLoads, setTodayLoads] = useState([]);
+  const [todayLoading, setTodayLoading] = useState(true);
 
-  const [loading, setLoading] = useState(true);
+  // Cargas de otra fecha (cuando el tablero está viendo un día pasado)
+  const [pastLoads, setPastLoads] = useState([]);
+  const [pastLoading, setPastLoading] = useState(false);
 
-  // Referencia para evitar que la suscripción se re-dispare innecesariamente
-  const unsubscribeRef = useRef(null);
+  const addLoadLock = useRef(false);
+  const closeLoadLock = useRef(false);
 
-  // ============================================================
-  // 🔥 Suscripción dinámica: solo al día activo.
-  // - Filtra por `date` en el query (Firestore, no cliente).
-  // - NO usa orderBy para evitar índice compuesto.
-  // - Ordena en cliente sobre los pocos documentos del día.
-  // - Cachea el resultado del día para no volver a suscribirse si
-  //   el usuario regresa al mismo día en la misma sesión.
-  // ============================================================
+  // Detecta el cambio de día (medianoche) para re-suscribir "hoy"
   useEffect(() => {
-    // Si ya tenemos cache de este día, no re-suscribimos
-    if (loadsByDate[activeDate]) {
-      setLoading(false);
+    const interval = setInterval(() => {
+      const k = getTodayKey();
+      setTodayKey((prev) => (prev === k ? prev : k));
+    }, 60000);
+    return () => clearInterval(interval);
+  }, []);
+
+  // Listener permanente de hoy
+  useEffect(() => {
+    setTodayLoading(true);
+
+    const q = query(collection(db, "dailyLoads"), where("date", "==", todayKey));
+
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = [];
+        snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
+        setTodayLoads(sortNewestFirst(list));
+        setTodayLoading(false);
+      },
+      (error) => {
+        console.error("Error suscribiendo dailyLoads de hoy:", error);
+        setTodayLoading(false);
+      },
+    );
+
+    return () => unsub();
+  }, [todayKey]);
+
+  // Listener de la fecha activa SOLO si no es hoy (siempre en vivo, sin caché congelada)
+  useEffect(() => {
+    if (activeDate === todayKey) {
+      setPastLoads([]);
+      setPastLoading(false);
       return;
     }
 
-    setLoading(true);
-
-    // Limpiar suscripción previa
-    if (unsubscribeRef.current) {
-      unsubscribeRef.current();
-      unsubscribeRef.current = null;
-    }
+    setPastLoads([]);
+    setPastLoading(true);
 
     const q = query(
       collection(db, "dailyLoads"),
       where("date", "==", activeDate),
     );
 
-    unsubscribeRef.current = onSnapshot(
+    const unsub = onSnapshot(
       q,
       (snap) => {
         const list = [];
         snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
-
-        // Ordenar en cliente por createdAt desc (pocos documentos)
-        list.sort((a, b) => {
-          const da = a.createdAt?.toDate
-            ? a.createdAt.toDate()
-            : new Date(a.createdAt || 0);
-          const db_ = b.createdAt?.toDate
-            ? b.createdAt.toDate()
-            : new Date(b.createdAt || 0);
-          return db_ - da;
-        });
-
-        // Guardar en cache por fecha
-        setLoadsByDate((prev) => ({
-          ...prev,
-          [activeDate]: list,
-        }));
-        setLoading(false);
+        setPastLoads(sortNewestFirst(list));
+        setPastLoading(false);
       },
       (error) => {
         console.error("Error suscribiendo dailyLoads:", error);
-        setLoading(false);
+        setPastLoading(false);
       },
     );
 
-    return () => {
-      if (unsubscribeRef.current) {
-        unsubscribeRef.current();
-        unsubscribeRef.current = null;
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDate]);
+    return () => unsub();
+  }, [activeDate, todayKey]);
 
-  // Cargas del día activo (desde cache)
-  const dailyLoads = loadsByDate[activeDate] || [];
+  const dailyLoads = activeDate === todayKey ? todayLoads : pastLoads;
+  const loading = activeDate === todayKey ? todayLoading : pastLoading;
 
-  /**
-   * Cambia el día activo. La suscripción se ajusta automáticamente.
-   */
+  // Cargas de una fecha concreta (hoy y la fecha activa están en vivo)
+  const getLoadsForKey = (key) => {
+    if (key === todayKey) return todayLoads;
+    if (key === activeDate) return pastLoads;
+    return [];
+  };
+
   const changeActiveDate = (dateKey) => {
     if (dateKey && dateKey !== activeDate) {
       setActiveDate(dateKey);
     }
   };
 
-  /**
-   * Fuerza un refresh: borra el cache del día activo y re-suscribe.
-   * Útil si necesitas garantizar datos frescos.
-   */
-  const refreshActiveDate = () => {
-    setLoadsByDate((prev) => {
-      const copy = { ...prev };
-      delete copy[activeDate];
-      return copy;
-    });
+  // Los listeners ya están en vivo; se deja por compatibilidad
+  const refreshActiveDate = () => {};
+
+  // Devuelve la carga abierta del vendedor. Si por algún motivo hay varias cargas
+  // en el día, junta los productos de TODAS (igual que el Tablero) para que la
+  // disponibilidad coincida.
+  const getOpenLoadBySeller = (sellerId, dateKey = null) => {
+    const key = dateKey || activeDate;
+    const sellerLoads = getLoadsForKey(key).filter(
+      (l) => l.sellerId === sellerId,
+    );
+    const openLoads = sellerLoads.filter((l) => l.status === "abierta");
+
+    if (openLoads.length === 0) return undefined;
+    if (sellerLoads.length === 1) return openLoads[0];
+
+    return {
+      ...openLoads[0],
+      items: aggregateItems(sellerLoads),
+    };
   };
 
-  /**
-   * Crea una nueva asignación de tablero para un vendedor.
-   * items: [{ productId, name, price, assignedQty }]
-   */
-  const createDailyLoad = async (seller, items) => {
-    if (!seller || !seller.id) {
-      alert("❌ Vendedor requerido");
-      return false;
-    }
-    if (!items || items.length === 0) {
-      alert("❌ Agrega al menos un producto");
-      return false;
-    }
+  const mergeItems = (existingItems, newItems) => {
+    const map = new Map();
 
-    for (const item of items) {
-      if (!item.assignedQty || item.assignedQty <= 0) {
-        alert(`❌ Cantidad inválida para ${item.name}`);
-        return false;
+    existingItems.forEach((item) => {
+      map.set(item.productId, {
+        productId: item.productId,
+        name: item.name,
+        price: item.price,
+        assignedQty: item.assignedQty || 0,
+        returnedQty: item.returnedQty || 0,
+      });
+    });
+
+    newItems.forEach((item) => {
+      if (map.has(item.productId)) {
+        const current = map.get(item.productId);
+        current.assignedQty += item.assignedQty || 0;
+      } else {
+        map.set(item.productId, {
+          productId: item.productId,
+          name: item.name,
+          price: item.price,
+          assignedQty: item.assignedQty || 0,
+          returnedQty: 0,
+        });
       }
+    });
+
+    return Array.from(map.values());
+  };
+
+  const addItemsToDailyLoad = async (seller, items) => {
+    if (addLoadLock.current) {
+      return { error: "Ya hay una asignación en proceso. Por favor, espera." };
     }
+    addLoadLock.current = true;
 
-    const totalAssignedValue = items.reduce(
-      (acc, i) => acc + (i.price || 0) * i.assignedQty,
-      0,
-    );
+    try {
+      if (!seller || !seller.id) {
+        return { error: "Vendedor requerido" };
+      }
+      if (!items || items.length === 0) {
+        return { error: "Agrega al menos un producto" };
+      }
 
-    const dailyLoadData = {
-      sellerId: seller.id,
-      sellerName: seller.name,
-      date: getTodayKey(), // Siempre se crea con la fecha de HOY
-      status: "abierta",
-      items: items.map((i) => ({
+      for (const item of items) {
+        if (!item.assignedQty || item.assignedQty <= 0) {
+          return { error: `Cantidad inválida para ${item.name}` };
+        }
+      }
+
+      const currentTodayKey = getTodayKey();
+
+      // Se consulta Firestore directamente (no la caché) para NO crear una
+      // segunda carga cuando ya existe una abierta.
+      const freshSnap = await getDocs(
+        query(
+          collection(db, "dailyLoads"),
+          where("date", "==", currentTodayKey),
+          where("sellerId", "==", seller.id),
+        ),
+      );
+      const sellerLoadsToday = [];
+      freshSnap.forEach((d) => sellerLoadsToday.push({ id: d.id, ...d.data() }));
+      sortNewestFirst(sellerLoadsToday);
+
+      const openLoad = sellerLoadsToday.find((l) => l.status === "abierta");
+      const closedLoad = sellerLoadsToday.find((l) => l.status === "cerrada");
+
+      if (!openLoad && closedLoad) {
+        return {
+          blocked: true,
+          error: `${seller.name} ya cerró su jornada hoy. No se pueden agregar más productos hasta mañana.`,
+        };
+      }
+
+      const normalizedNewItems = items.map((i) => ({
         productId: i.productId,
         name: i.name,
         price: i.price,
-        assignedQty: i.assignedQty,
+        assignedQty: Number(i.assignedQty),
         returnedQty: 0,
-      })),
-      totalAssignedValue,
-      totalSoldValue: 0,
-      createdAt: new Date(),
-      closedAt: null,
-      closedBy: null,
-    };
+      }));
 
-    try {
+      if (openLoad) {
+        const loadRef = doc(db, "dailyLoads", openLoad.id);
+        let finalItems = [];
+
+        await runTransaction(db, async (transaction) => {
+          const loadDoc = await transaction.get(loadRef);
+          if (!loadDoc.exists()) {
+            throw new Error("La carga ya no existe");
+          }
+
+          const data = loadDoc.data();
+          if (data.status !== "abierta") {
+            throw new Error("La carga ya fue cerrada");
+          }
+
+          // Se mezcla con los datos más recientes de Firestore
+          finalItems = mergeItems(data.items || [], normalizedNewItems);
+          const totalAssignedValue = finalItems.reduce(
+            (acc, i) => acc + (i.price || 0) * i.assignedQty,
+            0,
+          );
+
+          transaction.update(loadRef, {
+            items: finalItems,
+            totalAssignedValue,
+            updatedAt: new Date(),
+          });
+        });
+
+        return { ...openLoad, id: openLoad.id, items: finalItems };
+      }
+
+      const totalAssignedValue = normalizedNewItems.reduce(
+        (acc, i) => acc + (i.price || 0) * i.assignedQty,
+        0,
+      );
+
+      const dailyLoadData = {
+        sellerId: seller.id,
+        sellerName: seller.name,
+        date: currentTodayKey,
+        status: "abierta",
+        items: normalizedNewItems,
+        totalAssignedValue,
+        totalSoldValue: 0,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        closedAt: null,
+        closedBy: null,
+      };
+
       const docRef = await addDoc(collection(db, "dailyLoads"), dailyLoadData);
       return { id: docRef.id, ...dailyLoadData };
     } catch (error) {
-      console.error("Error al crear asignación:", error);
-      alert("❌ Error al crear asignación");
-      return false;
+      console.error("Error al agregar productos:", error);
+      return { error: "Error al asignar productos. Intenta de nuevo." };
+    } finally {
+      setTimeout(() => {
+        addLoadLock.current = false;
+      }, 500);
     }
   };
 
-  /**
-   * Cierra una dailyLoad: registra cantidades devueltas y actualiza status.
-   * returnedItems: [{ productId, returnedQty }]
-   */
   const closeDailyLoad = async (dailyLoadId, returnedItems, user) => {
-    const load = dailyLoads.find((l) => l.id === dailyLoadId);
-    if (!load) {
-      alert("❌ Asignación no encontrada");
-      return false;
+    if (closeLoadLock.current) {
+      return { error: "Ya hay un cierre en proceso." };
     }
-
-    if (load.status === "cerrada") {
-      alert("❌ Esta asignación ya está cerrada");
-      return false;
-    }
-
-    const updatedItems = load.items.map((item) => {
-      const returned = returnedItems.find(
-        (r) => r.productId === item.productId,
-      );
-      return {
-        ...item,
-        returnedQty: returned ? Number(returned.returnedQty) || 0 : 0,
-      };
-    });
-
-    for (const item of updatedItems) {
-      if (item.returnedQty > item.assignedQty) {
-        alert(
-          `❌ ${item.name}: no puedes devolver más de lo asignado (${item.assignedQty})`,
-        );
-        return false;
-      }
-    }
-
-    const totalSoldValue = updatedItems.reduce(
-      (acc, i) => acc + (i.price || 0) * (i.assignedQty - i.returnedQty),
-      0,
-    );
+    closeLoadLock.current = true;
 
     try {
-      const loadRef = doc(db, "dailyLoads", dailyLoadId);
-      await updateDoc(loadRef, {
-        status: "cerrada",
-        items: updatedItems,
-        totalSoldValue,
-        closedAt: new Date(),
-        closedBy: user ? { id: user.id, name: user.name } : null,
+      const load = dailyLoads.find((l) => l.id === dailyLoadId);
+      if (!load) {
+        return { error: "Asignación no encontrada" };
+      }
+
+      if (load.status === "cerrada") {
+        return { error: "Esta asignación ya está cerrada" };
+      }
+
+      const updatedItems = load.items.map((item) => {
+        const returned = returnedItems.find(
+          (r) => r.productId === item.productId,
+        );
+        return {
+          ...item,
+          returnedQty: returned ? Number(returned.returnedQty) || 0 : 0,
+        };
       });
+
+      for (const item of updatedItems) {
+        if (item.returnedQty > item.assignedQty) {
+          return {
+            error: `${item.name}: no puedes devolver más de lo asignado (${item.assignedQty})`,
+          };
+        }
+      }
+
+      const totalSoldValue = updatedItems.reduce(
+        (acc, i) => acc + (i.price || 0) * (i.assignedQty - i.returnedQty),
+        0,
+      );
+
+      const loadRef = doc(db, "dailyLoads", dailyLoadId);
+
+      await runTransaction(db, async (transaction) => {
+        const loadDoc = await transaction.get(loadRef);
+        if (!loadDoc.exists()) throw new Error("La carga ya no existe");
+        transaction.update(loadRef, {
+          status: "cerrada",
+          items: updatedItems,
+          totalSoldValue,
+          closedAt: new Date(),
+          closedBy: user ? { id: user.id, name: user.name } : null,
+        });
+      });
+
       return {
         ...load,
         items: updatedItems,
@@ -236,48 +389,82 @@ export function AssignmentProvider({ children }) {
       };
     } catch (error) {
       console.error("Error al cerrar asignación:", error);
-      alert("❌ Error al cerrar asignación");
-      return false;
+      return { error: "Error al cerrar asignación" };
+    } finally {
+      setTimeout(() => {
+        closeLoadLock.current = false;
+      }, 500);
     }
   };
 
-  /**
-   * Filtra las dailyLoads del día activo por vendedor.
-   * (Se ejecuta sobre el array ya cacheado del día — muy liviano)
-   */
   const getLoadsBySeller = (sellerId, dateKey = null) => {
     const key = dateKey || activeDate;
-    const source = key === activeDate ? dailyLoads : loadsByDate[key] || [];
-    return source.filter((l) => l.sellerId === sellerId);
+    return getLoadsForKey(key).filter((l) => l.sellerId === sellerId);
   };
 
-  /**
-   * Resumen del día para un vendedor (en tiempo real).
-   */
-  const getDailySummaryBySeller = (sellerId, dateKey = null) => {
-    const loads = getLoadsBySeller(sellerId, dateKey);
+  // Devuelve por producto: soldQty (solo entregados) y committedQty (todos los no cancelados)
+  const calcSoldFromOrders = (sellerId, orders, dateKey) => {
+    if (!orders || !sellerId) return {};
+
+    const map = {};
+
+    orders.forEach((order) => {
+      if (!order) return;
+      if (order.sellerId !== sellerId) return;
+      if (order.status === "cancelado") return;
+
+      const orderDate = order.createdAt?.toDate
+        ? order.createdAt.toDate()
+        : new Date(order.createdAt);
+      if (isNaN(orderDate.getTime())) return;
+
+      const orderKey = getTodayKey(orderDate);
+      if (dateKey && orderKey !== dateKey) return;
+
+      const isDelivered = order.status === "entregado";
+
+      (order.items || []).forEach((item) => {
+        if (!map[item.id]) {
+          map[item.id] = {
+            productId: item.id,
+            name: item.name,
+            price: item.price,
+            soldQty: 0,
+            committedQty: 0,
+          };
+        }
+        map[item.id].committedQty += item.qty || 0;
+        if (isDelivered) map[item.id].soldQty += item.qty || 0;
+      });
+    });
+
+    return map;
+  };
+
+  const getDailySummaryBySeller = (sellerId, orders = [], dateKey = null) => {
+    const key = dateKey || activeDate;
+    const loads = getLoadsBySeller(sellerId, key);
 
     const productSummary = {};
 
     loads.forEach((load) => {
       load.items.forEach((item) => {
         if (!productSummary[item.productId]) {
-          productSummary[item.productId] = {
-            productId: item.productId,
-            name: item.name,
-            price: item.price,
-            assigned: 0,
-            returned: 0,
-            sold: 0,
-          };
+          productSummary[item.productId] = emptyProduct(item);
         }
         productSummary[item.productId].assigned += item.assignedQty || 0;
         productSummary[item.productId].returned += item.returnedQty || 0;
       });
     });
 
-    Object.values(productSummary).forEach((p) => {
-      p.sold = p.assigned - p.returned;
+    const soldFromOrders = calcSoldFromOrders(sellerId, orders, key);
+
+    Object.values(soldFromOrders).forEach((s) => {
+      if (!productSummary[s.productId]) {
+        productSummary[s.productId] = emptyProduct(s);
+      }
+      productSummary[s.productId].sold = s.soldQty;
+      productSummary[s.productId].committed = s.committedQty;
     });
 
     return Object.values(productSummary).sort((a, b) =>
@@ -285,12 +472,9 @@ export function AssignmentProvider({ children }) {
     );
   };
 
-  /**
-   * Resumen global de todos los vendedores para el día activo.
-   */
-  const getGlobalDailySummary = (dateKey = null) => {
+  const getGlobalDailySummary = (orders = [], dateKey = null) => {
     const key = dateKey || activeDate;
-    const loadsToday = key === activeDate ? dailyLoads : loadsByDate[key] || [];
+    const loadsToday = getLoadsForKey(key);
 
     const bySeller = {};
 
@@ -302,23 +486,22 @@ export function AssignmentProvider({ children }) {
           products: {},
           totalSoldValue: 0,
           hasOpenLoad: false,
+          hasClosedLoad: false,
+          openLoadId: null,
         };
       }
 
       if (load.status === "abierta") {
         bySeller[load.sellerId].hasOpenLoad = true;
+        bySeller[load.sellerId].openLoadId = load.id;
+      } else if (load.status === "cerrada") {
+        bySeller[load.sellerId].hasClosedLoad = true;
       }
 
       load.items.forEach((item) => {
         if (!bySeller[load.sellerId].products[item.productId]) {
-          bySeller[load.sellerId].products[item.productId] = {
-            productId: item.productId,
-            name: item.name,
-            price: item.price,
-            assigned: 0,
-            returned: 0,
-            sold: 0,
-          };
+          bySeller[load.sellerId].products[item.productId] =
+            emptyProduct(item);
         }
         const p = bySeller[load.sellerId].products[item.productId];
         p.assigned += item.assignedQty || 0;
@@ -327,9 +510,18 @@ export function AssignmentProvider({ children }) {
     });
 
     Object.values(bySeller).forEach((seller) => {
+      const soldFromOrders = calcSoldFromOrders(seller.sellerId, orders, key);
+
+      Object.values(soldFromOrders).forEach((s) => {
+        if (!seller.products[s.productId]) {
+          seller.products[s.productId] = emptyProduct(s);
+        }
+        seller.products[s.productId].sold = s.soldQty;
+        seller.products[s.productId].committed = s.committedQty;
+      });
+
       let totalValue = 0;
       Object.values(seller.products).forEach((p) => {
-        p.sold = p.assigned - p.returned;
         totalValue += p.sold * (p.price || 0);
       });
       seller.products = Object.values(seller.products).sort((a, b) =>
@@ -343,6 +535,15 @@ export function AssignmentProvider({ children }) {
     );
   };
 
+  const getDailySummaryCounts = (orders = [], dateKey = null) => {
+    const summary = getGlobalDailySummary(orders, dateKey);
+    const openCount = summary.filter((s) => s.hasOpenLoad).length;
+    const closedCount = summary.filter(
+      (s) => !s.hasOpenLoad && s.hasClosedLoad,
+    ).length;
+    return { total: summary.length, openCount, closedCount };
+  };
+
   return (
     <AssignmentContext.Provider
       value={{
@@ -351,11 +552,13 @@ export function AssignmentProvider({ children }) {
         activeDate,
         changeActiveDate,
         refreshActiveDate,
-        createDailyLoad,
+        addItemsToDailyLoad,
         closeDailyLoad,
+        getOpenLoadBySeller,
         getLoadsBySeller,
         getDailySummaryBySeller,
         getGlobalDailySummary,
+        getDailySummaryCounts,
         getTodayKey,
       }}
     >

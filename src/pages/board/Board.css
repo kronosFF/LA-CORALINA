@@ -616,3 +616,35 @@
     padding: 8px 4px;
   }
 }
+
+.board-no-access {
+  padding: 20px;
+  text-align: center;
+}
+
+.board-loading {
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+.board-closed-badge {
+  font-size: 11px;
+  padding: 3px 10px;
+  border-radius: 20px;
+  background: #fee2e2;
+  color: #b91c1c;
+  font-weight: 700;
+}
+
+.board-close-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.board-close-warning {
+  font-size: 11px;
+  color: #dc2626;
+  font-weight: 700;
+}

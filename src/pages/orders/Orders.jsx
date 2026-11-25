@@ -1,4 +1,7 @@
-import { useContext, useState, useEffect } from "react";
+import { useContext, useState, useEffect, useMemo } from "react";
+import { useSearchParams, useNavigate } from "react-router-dom";
+import { doc, onSnapshot } from "firebase/firestore";
+import { db } from "../../config/firebase";
 import { OrderContext } from "../../context/OrderContext";
 import { AuthContext } from "../../context/AuthContext";
 import OrderCard from "../../components/ordercard/OrderCard";
@@ -10,134 +13,183 @@ import "./Orders.css";
 export default function Orders() {
   const { orders, hasMoreOrders, loadingMore, loadMoreOrders } =
     useContext(OrderContext);
-  const { user, notifications, markNotificationAsRead } =
+  const { user, users, notifications, markNotificationAsRead } =
     useContext(AuthContext);
   const { addToast } = useToast();
-
-  // Estados de paginación visual
-  const [visibleCount, setVisibleCount] = useState(10);
-  const [startDate, setStartDate] = useState("");
-  const [endDate, setEndDate] = useState("");
-  const [hour, setHour] = useState("");
-  const [filter, setFilter] = useState("todos");
-  const [showNotifications, setShowNotifications] = useState(false);
+  const navigate = useNavigate();
 
   // ==========================================
-  // FILTRADO
+  // PEDIDO PUNTUAL (link desde el Dashboard o el Tablero): /pedidos?orden=ID
   // ==========================================
-  let visible =
-    user?.role === "vendedor"
-      ? orders.filter((o) => o.sellerId === user.id)
-      : orders;
+  const [searchParams, setSearchParams] = useSearchParams();
+  const focusedId = searchParams.get("orden");
+  const [focusedOrder, setFocusedOrder] = useState(null);
+  const [focusedStatus, setFocusedStatus] = useState("idle"); // idle | loading | ready | missing
 
-  if (startDate && endDate) {
-    visible = visible.filter((o) => {
-      if (!o.createdAt) return false;
-      try {
-        let orderDate = o.createdAt?.toDate
-          ? o.createdAt.toDate()
-          : new Date(o.createdAt);
-        if (isNaN(orderDate.getTime())) return false;
-
-        const start = new Date(startDate);
-        start.setHours(0, 0, 0, 0);
-        const end = new Date(endDate);
-        end.setHours(23, 59, 59, 999);
-
-        return orderDate >= start && orderDate <= end;
-      } catch {
-        return false;
-      }
-    });
-  } else if (startDate) {
-    visible = visible.filter((o) => {
-      if (!o.createdAt) return false;
-      try {
-        let orderDate = o.createdAt?.toDate
-          ? o.createdAt.toDate()
-          : new Date(o.createdAt);
-        if (isNaN(orderDate.getTime())) return false;
-        const start = new Date(startDate);
-        start.setHours(0, 0, 0, 0);
-        return orderDate >= start;
-      } catch {
-        return false;
-      }
-    });
-  } else if (endDate) {
-    visible = visible.filter((o) => {
-      if (!o.createdAt) return false;
-      try {
-        let orderDate = o.createdAt?.toDate
-          ? o.createdAt.toDate()
-          : new Date(o.createdAt);
-        if (isNaN(orderDate.getTime())) return false;
-        const end = new Date(endDate);
-        end.setHours(23, 59, 59, 999);
-        return orderDate <= end;
-      } catch {
-        return false;
-      }
-    });
-  }
-
-  if (hour) {
-    visible = visible.filter((o) => {
-      if (!o.createdAt) return false;
-      try {
-        let orderDate = o.createdAt?.toDate
-          ? o.createdAt.toDate()
-          : new Date(o.createdAt);
-        if (isNaN(orderDate.getTime())) return false;
-        const h = orderDate.getHours().toString().padStart(2, "0");
-        return h === hour;
-      } catch {
-        return false;
-      }
-    });
-  }
-
-  const filtered = visible.filter((o) => {
-    if (filter === "todos") return true;
-    return o.status === filter;
-  });
-
-  // Paginación visual
-  const displayedOrders = filtered.slice(0, visibleCount);
-  const hasMoreToShow = filtered.length > visibleCount;
-
-  // 🆕 El botón "Ver más" tiene 2 comportamientos:
-  // 1. Si hay más cargados en memoria pero no visibles → solo expande la vista
-  // 2. Si ya se muestran todos los cargados pero hay más en Firestore → carga más de Firestore
-  const canLoadMoreFromFirestore =
-    hasMoreOrders && filter === "todos" && !startDate && !endDate && !hour;
-
-  const handleShowMore = async () => {
-    // Si aún hay ocultos en memoria → mostrar
-    if (hasMoreToShow) {
-      setVisibleCount((prev) => prev + 10);
-      addToast(
-        `Mostrando ${Math.min(visibleCount + 10, filtered.length)} de ${filtered.length} pedidos`,
-        "success",
-      );
+  useEffect(() => {
+    if (!focusedId) {
+      setFocusedOrder(null);
+      setFocusedStatus("idle");
       return;
     }
 
-    // Si ya mostramos todo lo cargado y hay más en Firestore → cargar más
-    if (canLoadMoreFromFirestore) {
+    setFocusedStatus("loading");
+
+    const unsub = onSnapshot(
+      doc(db, "orders", focusedId),
+      (snap) => {
+        if (snap.exists()) {
+          setFocusedOrder({ id: snap.id, ...snap.data() });
+          setFocusedStatus("ready");
+        } else {
+          setFocusedOrder(null);
+          setFocusedStatus("missing");
+        }
+      },
+      (error) => {
+        console.error("Error cargando el pedido:", error);
+        setFocusedOrder(null);
+        setFocusedStatus("missing");
+      },
+    );
+
+    return () => unsub();
+  }, [focusedId]);
+
+  const canSeeFocused =
+    !!focusedOrder &&
+    (user?.role !== "vendedor" || focusedOrder.sellerId === user.id);
+
+  // Estados de filtros
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const [hour, setHour] = useState("");
+  const [filterSeller, setFilterSeller] = useState("");
+  const [filter, setFilter] = useState("todos");
+
+  const isVendedor = user?.role === "vendedor";
+  const sellers = (users || []).filter((u) => u.role === "vendedor");
+  const [showNotifications, setShowNotifications] = useState(false);
+
+  const [visibleCount, setVisibleCount] = useState(10);
+
+  // ==========================================
+  // FILTRADO Y PAGINACIÓN
+  // ==========================================
+  const filtered = useMemo(() => {
+    let visible =
+      user?.role === "vendedor"
+        ? orders.filter((o) => o.sellerId === user.id)
+        : orders;
+
+    if (startDate && endDate) {
+      visible = visible.filter((o) => {
+        if (!o.createdAt) return false;
+        try {
+          const d = o.createdAt?.toDate
+            ? o.createdAt.toDate()
+            : new Date(o.createdAt);
+          if (isNaN(d.getTime())) return false;
+
+          const start = new Date(startDate);
+          start.setHours(0, 0, 0, 0);
+          const end = new Date(endDate);
+          end.setHours(23, 59, 59, 999);
+
+          return d >= start && d <= end;
+        } catch {
+          return false;
+        }
+      });
+    } else if (startDate) {
+      visible = visible.filter((o) => {
+        if (!o.createdAt) return false;
+        try {
+          const d = o.createdAt?.toDate
+            ? o.createdAt.toDate()
+            : new Date(o.createdAt);
+          if (isNaN(d.getTime())) return false;
+          const start = new Date(startDate);
+          start.setHours(0, 0, 0, 0);
+          return d >= start;
+        } catch {
+          return false;
+        }
+      });
+    } else if (endDate) {
+      visible = visible.filter((o) => {
+        if (!o.createdAt) return false;
+        try {
+          const d = o.createdAt?.toDate
+            ? o.createdAt.toDate()
+            : new Date(o.createdAt);
+          if (isNaN(d.getTime())) return false;
+          const end = new Date(endDate);
+          end.setHours(23, 59, 59, 999);
+          return d <= end;
+        } catch {
+          return false;
+        }
+      });
+    }
+
+    if (hour) {
+      visible = visible.filter((o) => {
+        if (!o.createdAt) return false;
+        try {
+          const d = o.createdAt?.toDate
+            ? o.createdAt.toDate()
+            : new Date(o.createdAt);
+          if (isNaN(d.getTime())) return false;
+          return d.getHours().toString().padStart(2, "0") === hour;
+        } catch {
+          return false;
+        }
+      });
+    }
+
+    if (filterSeller && user?.role !== "vendedor") {
+      visible = visible.filter((o) => o.sellerId === filterSeller);
+    }
+
+    if (filter !== "todos") {
+      visible = visible.filter((o) => o.status === filter);
+    }
+
+    return visible;
+  }, [orders, user, startDate, endDate, hour, filterSeller, filter]);
+
+  const displayedOrders = filtered.slice(0, visibleCount);
+  const hasMoreToShow = filtered.length > visibleCount;
+
+  // ==========================================
+  // HANDLERS
+  // ==========================================
+  const handleShowMore = async () => {
+    if (hasMoreToShow) {
+      setVisibleCount((prev) => prev + 10);
+      return;
+    }
+
+    if (hasMoreOrders && !loadingMore) {
       const ok = await loadMoreOrders();
       if (ok) {
         setVisibleCount((prev) => prev + 10);
-        addToast("Cargando más pedidos...", "success");
-      } else {
-        addToast("No hay más pedidos", "info");
       }
     }
   };
 
+  const clearFilters = () => {
+    setStartDate("");
+    setEndDate("");
+    setHour("");
+    setFilterSeller("");
+    setVisibleCount(10);
+  };
+
   useEffect(() => {
     setVisibleCount(10);
-  }, [filter, startDate, endDate, hour]);
+  }, [filter, startDate, endDate, hour, filterSeller]);
 
   const tabs = [
     { key: "todos", label: "Todos" },
@@ -167,13 +219,6 @@ export default function Orders() {
     return methods[method] || method;
   };
 
-  const clearFilters = () => {
-    setStartDate("");
-    setEndDate("");
-    setHour("");
-    setVisibleCount(10);
-  };
-
   const tabIcons = {
     todos: <Icons.Orders size={16} />,
     preparacion: <Icons.Clock size={16} />,
@@ -182,6 +227,35 @@ export default function Orders() {
     cancelado: <Icons.X size={16} />,
   };
 
+  const renderOrder = (order) => (
+    <div key={order.id} className="order-wrapper">
+      <OrderCard order={order} />
+      {order.paymentMethod && (
+        <div className="payment-info">
+          <span>{getPaymentMethodLabel(order.paymentMethod)}</span>
+          {order.paymentStatus === "pagado" && (
+            <span className="paid-badge">Pagado</span>
+          )}
+          {order.paymentStatus === "pendiente" && (
+            <span className="pending-badge">Pendiente</span>
+          )}
+          {order.creditType && (
+            <span>
+              {" "}
+              •{" "}
+              {order.creditType === "empresa"
+                ? "Crédito empresa"
+                : "Crédito vendedor"}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  // ==========================================
+  // RENDER
+  // ==========================================
   return (
     <div className="orders-page">
       <div className="orders-header">
@@ -210,9 +284,8 @@ export default function Orders() {
                   notifications.map((notif) => (
                     <div
                       key={notif.id}
-                      className={`orders-notif-item ${
-                        !notif.read ? "unread" : ""
-                      }`}
+                      className={`orders-notif-item ${!notif.read ? "unread" : ""
+                        }`}
                       onClick={() => handleNotificationClick(notif.id)}
                     >
                       <strong>{notif.title}</strong>
@@ -230,141 +303,200 @@ export default function Orders() {
         )}
       </div>
 
-      <div className="orders-filters">
-        <div className="filter-group">
-          <label>Desde</label>
-          <input
-            type="date"
-            value={startDate}
-            onChange={(e) => setStartDate(e.target.value)}
-            className="orders-date-input"
-          />
-        </div>
-        <div className="filter-group">
-          <label>Hasta</label>
-          <input
-            type="date"
-            value={endDate}
-            onChange={(e) => setEndDate(e.target.value)}
-            className="orders-date-input"
-          />
-        </div>
-        <div className="filter-group">
-          <label>Hora pico</label>
-          <select
-            value={hour}
-            onChange={(e) => setHour(e.target.value)}
-            className="orders-date-input"
+      {focusedId ? (
+        <>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: "12px",
+              flexWrap: "wrap",
+              padding: "12px 16px",
+              marginBottom: "16px",
+              background: "#eff6ff",
+              border: "1.5px solid #bfdbfe",
+              borderRadius: "12px",
+              color: "#1e40af",
+              fontWeight: 600,
+              fontSize: "14px",
+            }}
           >
-            <option value="">Todas</option>
-            {[...Array(24)].map((_, i) => {
-              const h = i.toString().padStart(2, "0");
-              return (
-                <option key={h} value={h}>
-                  {h}:00
-                </option>
-              );
-            })}
-          </select>
-        </div>
-        <button onClick={clearFilters} className="orders-clear-btn">
-          Limpiar filtros
-        </button>
-      </div>
+            <span>
+              🔗 Mostrando un pedido específico
+              {focusedOrder
+                ? ` (#${focusedOrder.numericId || focusedOrder.id.slice(-6)})`
+                : ""}
+            </span>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              <button
+                className="orders-clear-btn"
+                onClick={() => navigate("/tablero")}
+              >
+                ← Volver al tablero
+              </button>
+              <button
+                className="orders-clear-btn"
+                onClick={() => setSearchParams({})}
+              >
+                Ver todos los pedidos
+              </button>
+            </div>
+          </div>
 
-      <div className="orders-counter">
-        <span>
-          Mostrando <strong>{displayedOrders.length}</strong> de{" "}
-          <strong>{filtered.length}</strong> pedidos cargados
-          {filter !== "todos" &&
-            ` (${tabs.find((t) => t.key === filter)?.label})`}
-        </span>
-        {hasMoreOrders && (
-          <span className="orders-page-badge">📦 Hay más en la nube</span>
-        )}
-      </div>
+          {focusedStatus === "loading" && (
+            <p style={{ color: "#64748b" }}>Cargando pedido...</p>
+          )}
 
-      <div className="orders-tabs">
-        {tabs.map((tab) => (
-          <button
-            key={tab.key}
-            onClick={() => setFilter(tab.key)}
-            className={`orders-tab ${filter === tab.key ? "active" : ""}`}
-          >
-            {tabIcons[tab.key]}
-            {tab.label}
-          </button>
-        ))}
-      </div>
+          {(focusedStatus === "missing" ||
+            (focusedStatus === "ready" && !canSeeFocused)) && (
+              <EmptyState
+                icon={<Icons.Info size={32} />}
+                title="Pedido no encontrado"
+                description="El pedido no existe o no tienes permiso para verlo."
+              />
+            )}
 
-      {displayedOrders.length === 0 && (
-        <EmptyState
-          icon={<Icons.Orders size={32} />}
-          title="Sin pedidos"
-          description={
-            startDate || endDate || hour
-              ? "No hay pedidos para los filtros seleccionados."
-              : "No hay pedidos en este estado actualmente."
-          }
-        />
-      )}
-
-      {displayedOrders.map((order) => (
-        <div key={order.id} className="order-wrapper">
-          <OrderCard order={order} />
-          {order.paymentMethod && (
-            <div className="payment-info">
-              <span>{getPaymentMethodLabel(order.paymentMethod)}</span>
-              {order.paymentStatus === "pagado" && (
-                <span className="paid-badge">Pagado</span>
+          {focusedStatus === "ready" &&
+            canSeeFocused &&
+            renderOrder(focusedOrder)}
+        </>
+      ) : (
+        <>
+          {/* 📌 PANEL FIJO: filtros + contador + pestañas */}
+          <div className="sticky-panel">
+            <div className="orders-filters">
+              <div className="filter-group">
+                <label>Desde</label>
+                <input
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  className="orders-date-input"
+                />
+              </div>
+              <div className="filter-group">
+                <label>Hasta</label>
+                <input
+                  type="date"
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  className="orders-date-input"
+                />
+              </div>
+              <div className="filter-group">
+                <label>Hora pico</label>
+                <select
+                  value={hour}
+                  onChange={(e) => setHour(e.target.value)}
+                  className="orders-date-input"
+                >
+                  <option value="">Todas</option>
+                  {[...Array(24)].map((_, i) => {
+                    const h = i.toString().padStart(2, "0");
+                    return (
+                      <option key={h} value={h}>
+                        {h}:00
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              {!isVendedor && (
+                <div className="filter-group">
+                  <label>Vendedor</label>
+                  <select
+                    value={filterSeller}
+                    onChange={(e) => setFilterSeller(e.target.value)}
+                    className="orders-date-input"
+                  >
+                    <option value="">Todos</option>
+                    {sellers.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               )}
-              {order.paymentStatus === "pendiente" && (
-                <span className="pending-badge">Pendiente</span>
-              )}
-              {order.creditType && (
-                <span>
-                  {" "}
-                  •{" "}
-                  {order.creditType === "empresa"
-                    ? "Crédito empresa"
-                    : "Crédito vendedor"}
+              <button onClick={clearFilters} className="orders-clear-btn">
+                Limpiar filtros
+              </button>
+            </div>
+
+            <div className="orders-counter">
+              <span>
+                Mostrando <strong>{displayedOrders.length}</strong> de{" "}
+                <strong>{filtered.length}</strong> pedidos cargados
+                {filter !== "todos" &&
+                  ` (${tabs.find((t) => t.key === filter)?.label})`}
+              </span>
+              {hasMoreOrders && (
+                <span className="orders-page-badge">
+                  📦 Hay más en la nube
                 </span>
               )}
             </div>
+
+            <div className="orders-tabs">
+              {tabs.map((tab) => (
+                <button
+                  key={tab.key}
+                  onClick={() => setFilter(tab.key)}
+                  className={`orders-tab ${filter === tab.key ? "active" : ""}`}
+                >
+                  {tabIcons[tab.key]}
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {displayedOrders.length === 0 && (
+            <EmptyState
+              icon={<Icons.Orders size={32} />}
+              title="Sin pedidos"
+              description={
+                startDate || endDate || hour
+                  ? "No hay pedidos para los filtros seleccionados."
+                  : "No hay pedidos en este estado actualmente."
+              }
+            />
           )}
-        </div>
-      ))}
 
-      {/* 🆕 BOTÓN ÚNICO: maneja tanto la expansión local como la carga desde Firestore */}
-      {(hasMoreToShow || canLoadMoreFromFirestore) && (
-        <div className="orders-load-more">
-          <button
-            onClick={handleShowMore}
-            className="orders-load-more-btn"
-            disabled={loadingMore}
-          >
-            {loadingMore ? (
-              <>
-                <Icons.Clock size={18} />
-                Cargando...
-              </>
-            ) : (
-              <>
-                <Icons.Plus size={18} />
-                {hasMoreToShow
-                  ? `Ver más (${filtered.length - displayedOrders.length} restantes)`
-                  : "Cargar más pedidos antiguos"}
-              </>
-            )}
-          </button>
-        </div>
-      )}
+          {displayedOrders.map((order) => renderOrder(order))}
 
-      {!hasMoreToShow && !canLoadMoreFromFirestore && filtered.length > 0 && (
-        <div className="orders-all-loaded">
-          <Icons.Check size={18} />
-          Todos los pedidos cargados ({filtered.length} en total)
-        </div>
+          {(hasMoreToShow || hasMoreOrders) && (
+            <div className="orders-load-more">
+              <button
+                onClick={handleShowMore}
+                className="orders-load-more-btn"
+                disabled={loadingMore}
+              >
+                {loadingMore ? (
+                  <>
+                    <Icons.Clock size={18} />
+                    Cargando...
+                  </>
+                ) : (
+                  <>
+                    <Icons.Plus size={18} />
+                    {hasMoreToShow
+                      ? `Ver más (${filtered.length - displayedOrders.length} restantes en memoria)`
+                      : "Cargar más pedidos antiguos"}
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
+          {!hasMoreToShow && !hasMoreOrders && filtered.length > 0 && (
+            <div className="orders-all-loaded">
+              <Icons.Check size={18} />
+              Todos los pedidos cargados ({filtered.length} en total)
+            </div>
+          )}
+        </>
       )}
     </div>
   );

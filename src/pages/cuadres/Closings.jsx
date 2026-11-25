@@ -73,10 +73,10 @@ export default function Closings() {
     const base =
       filterDate || filterSeller
         ? allClosings.filter((c) => {
-            if (filterDate && c.date !== filterDate) return false;
-            if (filterSeller && c.sellerId !== filterSeller) return false;
-            return true;
-          })
+          if (filterDate && c.date !== filterDate) return false;
+          if (filterSeller && c.sellerId !== filterSeller) return false;
+          return true;
+        })
         : allClosings;
 
     return {
@@ -118,90 +118,91 @@ export default function Closings() {
       {/* ==========================================
           FILTROS
           ========================================== */}
-      <div className="cuadres-filters">
-        <div className="cuadres-filter-group">
-          <label>Fecha</label>
-          <input
-            type="date"
-            value={filterDate}
-            onChange={(e) => setFilterDate(e.target.value)}
-            className="cuadres-input"
-          />
+      <div className="sticky-panel">
+        <div className="cuadres-filters">
+          <div className="cuadres-filter-group">
+            <label>Fecha</label>
+            <input
+              type="date"
+              value={filterDate}
+              onChange={(e) => setFilterDate(e.target.value)}
+              className="cuadres-input"
+            />
+          </div>
+          <div className="cuadres-filter-group">
+            <label>Vendedor</label>
+            <select
+              value={filterSeller}
+              onChange={(e) => setFilterSeller(e.target.value)}
+              className="cuadres-input"
+            >
+              <option value="">Todos</option>
+              {sellers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          {(filterDate || filterSeller) && (
+            <button className="cuadres-clear-btn" onClick={clearFilters}>
+              Limpiar filtros
+            </button>
+          )}
         </div>
-        <div className="cuadres-filter-group">
-          <label>Vendedor</label>
-          <select
-            value={filterSeller}
-            onChange={(e) => setFilterSeller(e.target.value)}
-            className="cuadres-input"
-          >
-            <option value="">Todos</option>
-            {sellers.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        {(filterDate || filterSeller) && (
-          <button className="cuadres-clear-btn" onClick={clearFilters}>
-            Limpiar filtros
-          </button>
-        )}
-      </div>
 
-      {/* ==========================================
+        {/* ==========================================
           TABS
           ========================================== */}
-      <div className="cuadres-tabs">
-        <button
-          className={`cuadres-tab ${tab === "pendientes" ? "active" : ""}`}
-          onClick={() => setTab("pendientes")}
-        >
-          ⏳ Pendientes
-          {counts.pendientes > 0 && (
-            <span className="cuadres-tab-count">{counts.pendientes}</span>
-          )}
-        </button>
-        <button
-          className={`cuadres-tab ${tab === "aprobados" ? "active" : ""}`}
-          onClick={() => setTab("aprobados")}
-        >
-          ✅ Aprobados
-          {counts.aprobados > 0 && (
-            <span className="cuadres-tab-count">{counts.aprobados}</span>
-          )}
-        </button>
-        <button
-          className={`cuadres-tab ${tab === "rechazados" ? "active" : ""}`}
-          onClick={() => setTab("rechazados")}
-        >
-          ❌ Rechazados
-          {counts.rechazados > 0 && (
-            <span className="cuadres-tab-count">{counts.rechazados}</span>
-          )}
-        </button>
-        <button
-          className={`cuadres-tab ${tab === "todos" ? "active" : ""}`}
-          onClick={() => setTab("todos")}
-        >
-          📚 Todos
-          <span className="cuadres-tab-count">{counts.todos}</span>
-        </button>
-      </div>
+        <div className="cuadres-tabs">
+          <button
+            className={`cuadres-tab ${tab === "pendientes" ? "active" : ""}`}
+            onClick={() => setTab("pendientes")}
+          >
+            ⏳ Pendientes
+            {counts.pendientes > 0 && (
+              <span className="cuadres-tab-count">{counts.pendientes}</span>
+            )}
+          </button>
+          <button
+            className={`cuadres-tab ${tab === "aprobados" ? "active" : ""}`}
+            onClick={() => setTab("aprobados")}
+          >
+            ✅ Aprobados
+            {counts.aprobados > 0 && (
+              <span className="cuadres-tab-count">{counts.aprobados}</span>
+            )}
+          </button>
+          <button
+            className={`cuadres-tab ${tab === "rechazados" ? "active" : ""}`}
+            onClick={() => setTab("rechazados")}
+          >
+            ❌ Rechazados
+            {counts.rechazados > 0 && (
+              <span className="cuadres-tab-count">{counts.rechazados}</span>
+            )}
+          </button>
+          <button
+            className={`cuadres-tab ${tab === "todos" ? "active" : ""}`}
+            onClick={() => setTab("todos")}
+          >
+            📚 Todos
+            <span className="cuadres-tab-count">{counts.todos}</span>
+          </button>
+        </div>
 
-      {/* ==========================================
+        {/* ==========================================
           CONTADOR
           ========================================== */}
-      <div className="cuadres-counter">
-        <span>
-          Mostrando <strong>{filtered.length}</strong> cuadre(s)
-          {filterDate && ` del ${formatDate(filterDate)}`}
-          {filterSeller &&
-            ` de ${sellers.find((s) => s.id === filterSeller)?.name || ""}`}
-        </span>
+        <div className="cuadres-counter">
+          <span>
+            Mostrando <strong>{filtered.length}</strong> cuadre(s)
+            {filterDate && ` del ${formatDate(filterDate)}`}
+            {filterSeller &&
+              ` de ${sellers.find((s) => s.id === filterSeller)?.name || ""}`}
+          </span>
+        </div>
       </div>
-
       {/* ==========================================
           LISTA
           ========================================== */}
@@ -251,9 +252,8 @@ export default function Closings() {
                 <div className="cuadre-card-stat">
                   <span className="cuadre-card-stat-label">Diferencia</span>
                   <span
-                    className={`cuadre-card-difference ${
-                      hasDiff ? "bad" : "ok"
-                    }`}
+                    className={`cuadre-card-difference ${hasDiff ? "bad" : "ok"
+                      }`}
                   >
                     {hasDiff
                       ? `${c.cashDifference > 0 ? "+" : ""}$${c.cashDifference.toLocaleString()}`

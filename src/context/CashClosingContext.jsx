@@ -15,7 +15,6 @@ import { db } from "../config/firebase";
 
 export const CashClosingContext = createContext();
 
-// Utilidad: fecha en formato YYYY-MM-DD (local)
 const getDateKey = (dateObj = new Date()) => {
   const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
   const year = d.getFullYear();
@@ -29,11 +28,6 @@ export function CashClosingProvider({ children }) {
   const [recentClosings, setRecentClosings] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  // ==========================================
-  // Suscripción a cuadres pendientes
-  // ✅ FIX: sin orderBy para evitar índice compuesto.
-  //    El ordenamiento se hace en cliente.
-  // ==========================================
   useEffect(() => {
     const q = query(
       collection(db, "cashClosings"),
@@ -45,7 +39,6 @@ export function CashClosingProvider({ children }) {
       (snap) => {
         const list = [];
         snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
-        // Ordenar en cliente por submittedAt desc
         list.sort((a, b) => {
           const da = a.submittedAt?.toDate
             ? a.submittedAt.toDate()
@@ -67,10 +60,6 @@ export function CashClosingProvider({ children }) {
     return () => unsub();
   }, []);
 
-  // ==========================================
-  // Suscripción a cuadres recientes (aprobados y rechazados)
-  // ✅ orderBy + limit sobre un solo campo: no requiere índice compuesto.
-  // ==========================================
   useEffect(() => {
     const q = query(
       collection(db, "cashClosings"),
@@ -87,7 +76,6 @@ export function CashClosingProvider({ children }) {
       },
       (err) => {
         console.warn("Error suscribiendo cuadres recientes:", err);
-        // Fallback sin orderBy si por alguna razón falla
         const fallbackQ = query(collection(db, "cashClosings"), limit(50));
         onSnapshot(fallbackQ, (snap) => {
           const list = [];
@@ -109,9 +97,6 @@ export function CashClosingProvider({ children }) {
     return () => unsub();
   }, []);
 
-  // ==========================================
-  // Calcular cuadre del día para un vendedor (SIN guardar aún)
-  // ==========================================
   const computeClosingPreview = (
     seller,
     orders,
@@ -121,25 +106,12 @@ export function CashClosingProvider({ children }) {
     if (!seller || !seller.id) return null;
 
     const todayKey = getDateKey();
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    // 1. Pedidos del vendedor entregados hoy
     const sellerOrdersToday = (orders || []).filter((o) => {
       if (o.sellerId !== seller.id) return false;
       if (o.status !== "entregado") return false;
-      if (!o.createdAt && !o.timestamps?.entregado) return false;
-
-      const refDate = o.timestamps?.entregado || o.createdAt;
-      const d = refDate?.toDate ? refDate.toDate() : new Date(refDate);
-      if (isNaN(d.getTime())) return false;
-
-      const dayStart = new Date(d);
-      dayStart.setHours(0, 0, 0, 0);
-      return dayStart.getTime() === today.getTime();
+      return true;
     });
 
-    // 2. Productos vendidos hoy
     const soldByProduct = {};
     sellerOrdersToday.forEach((o) => {
       (o.items || []).forEach((item) => {
@@ -154,12 +126,10 @@ export function CashClosingProvider({ children }) {
       });
     });
 
-    // 3. Cargas del tablero del vendedor hoy
     const sellerLoadsToday = (dailyLoads || []).filter(
       (l) => l.sellerId === seller.id && l.date === todayKey,
     );
 
-    // 4. Consolidar productos
     const productMap = {};
 
     sellerLoadsToday.forEach((load) => {
@@ -200,7 +170,6 @@ export function CashClosingProvider({ children }) {
 
     const productsValid = products.every((p) => p.difference === 0);
 
-    // 5. Cuadre de dinero
     let cashExpected = 0;
     let transferExpected = 0;
     let creditSeller = 0;
@@ -231,15 +200,9 @@ export function CashClosingProvider({ children }) {
         }
         if (o.creditType === "empresa") creditBoss += remaining;
         else creditSeller += remaining;
-      } else if (o.paymentStatus === "pendiente") {
-        if (method === "efectivo") cashExpected += total;
-        else if (["nequi", "llave", "transferencia"].includes(method))
-          transferExpected += total;
-        else otherExpected += total;
       }
     });
 
-    // 6. Clientes atendidos hoy
     const clientMap = {};
     sellerOrdersToday.forEach((o) => {
       const cid = o.clientId || o.clientData?.id || o.clientData?.name;
@@ -275,9 +238,6 @@ export function CashClosingProvider({ children }) {
     };
   };
 
-  // ==========================================
-  // Crear cuadre
-  // ==========================================
   const createClosing = async (
     preview,
     seller,
@@ -286,12 +246,10 @@ export function CashClosingProvider({ children }) {
     differenceReason,
   ) => {
     if (!preview || !seller) {
-      alert("❌ Datos incompletos para crear el cuadre");
       return false;
     }
 
     if (preview.ordersCount === 0) {
-      alert("❌ No hay pedidos entregados hoy. No se puede cerrar la jornada.");
       return false;
     }
 
@@ -320,14 +278,54 @@ export function CashClosingProvider({ children }) {
       return { id: docRef.id, ...closingData };
     } catch (error) {
       console.error("Error al crear cuadre:", error);
-      alert("❌ Error al crear cuadre");
       return false;
     }
   };
 
-  // ==========================================
-  // Aprobar
-  // ==========================================
+  const createClosingFromBoard = async (preview, seller, user, dateKey) => {
+    if (!preview || !seller) return false;
+    if (preview.ordersCount === 0) return false;
+
+    try {
+      const q = query(
+        collection(db, "cashClosings"),
+        where("sellerId", "==", seller.id),
+        where("date", "==", dateKey)
+      );
+      const existingSnap = await getDocs(q);
+      
+      if (!existingSnap.empty) {
+        return true;
+      }
+
+      const closingData = {
+        ...preview,
+        date: dateKey,
+        cashDelivered: preview.cashExpected,
+        cashDifference: 0,
+        sellerNotes: "Cierre automático desde Tablero",
+        sellerDifferenceReason: "",
+        status: "pendiente_aprobacion",
+        submittedAt: new Date(),
+        submittedBy: { id: seller.id, name: seller.name },
+        rejectedAt: null,
+        rejectedBy: null,
+        rejectReason: "",
+        approvedAt: null,
+        approvedBy: null,
+        approvedComment: "",
+        adjustments: [],
+        createdByManager: { id: user?.id, name: user?.name },
+      };
+
+      const docRef = await addDoc(collection(db, "cashClosings"), closingData);
+      return { id: docRef.id, ...closingData };
+    } catch (error) {
+      console.error("Error al crear cuadre desde tablero:", error);
+      return false;
+    }
+  };
+
   const approveClosing = async (closingId, user, comment = "") => {
     try {
       const ref = doc(db, "cashClosings", closingId);
@@ -340,17 +338,12 @@ export function CashClosingProvider({ children }) {
       return true;
     } catch (error) {
       console.error("Error al aprobar cuadre:", error);
-      alert("❌ Error al aprobar cuadre");
       return false;
     }
   };
 
-  // ==========================================
-  // Rechazar
-  // ==========================================
   const rejectClosing = async (closingId, user, reason) => {
     if (!reason || !reason.trim()) {
-      alert("❌ El motivo del rechazo es obligatorio");
       return false;
     }
 
@@ -365,23 +358,17 @@ export function CashClosingProvider({ children }) {
       return true;
     } catch (error) {
       console.error("Error al rechazar cuadre:", error);
-      alert("❌ Error al rechazar cuadre");
       return false;
     }
   };
 
-  // ==========================================
-  // Editar
-  // ==========================================
   const editClosing = async (closingId, changes, reason, user) => {
     if (!reason || !reason.trim()) {
-      alert("❌ El motivo del ajuste es obligatorio");
       return false;
     }
 
     const closing = recentClosings.find((c) => c.id === closingId);
     if (!closing) {
-      alert("❌ Cuadre no encontrado");
       return false;
     }
 
@@ -410,14 +397,10 @@ export function CashClosingProvider({ children }) {
       return true;
     } catch (error) {
       console.error("Error al editar cuadre:", error);
-      alert("❌ Error al editar cuadre");
       return false;
     }
   };
 
-  // ==========================================
-  // Consultar cuadres por vendedor/fecha
-  // ==========================================
   const getClosingsBySeller = async (sellerId, dateKey = null) => {
     try {
       let q;
@@ -455,9 +438,6 @@ export function CashClosingProvider({ children }) {
     }
   };
 
-  // ==========================================
-  // Verificar si ya cerró hoy
-  // ==========================================
   const hasClosedToday = (sellerId) => {
     const todayKey = getDateKey();
     return recentClosings.some(
@@ -473,6 +453,7 @@ export function CashClosingProvider({ children }) {
         loading,
         computeClosingPreview,
         createClosing,
+        createClosingFromBoard,
         approveClosing,
         rejectClosing,
         editClosing,

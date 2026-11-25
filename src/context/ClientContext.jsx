@@ -1,61 +1,181 @@
-import React, { createContext, useState, useEffect } from "react";
-import { 
-  collection, 
-  getDocs, 
-  addDoc, 
-  updateDoc, 
-  deleteDoc, 
+import React, { createContext, useState, useRef } from "react";
+import {
+  collection,
+  getDocs,
+  addDoc,
+  updateDoc,
+  deleteDoc,
   doc,
   query,
   orderBy,
-  onSnapshot
+  limit,
+  startAt,
+  endAt,
+  where,
 } from "firebase/firestore";
 import { db } from "../config/firebase";
 
 export const ClientContext = createContext();
 
+const buildSearchIndex = (name, businessName) => {
+  const normalize = (str) =>
+    (str || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const terms = new Set();
+
+  const addPrefixes = (text) => {
+    if (!text) return;
+    const compact = text.replace(/\s+/g, "");
+    for (let i = 2; i <= Math.min(compact.length, 20); i++) {
+      terms.add(compact.substring(0, i));
+    }
+    const words = text.split(/\s+/);
+    words.forEach((word) => {
+      if (word.length < 2) return;
+      for (let i = 2; i <= Math.min(word.length, 20); i++) {
+        terms.add(word.substring(0, i));
+      }
+    });
+  };
+
+  addPrefixes(normalize(name));
+  addPrefixes(normalize(businessName));
+
+  return Array.from(terms);
+};
+
+const normalizeTerm = (term) =>
+  (term || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
 export function ClientProvider({ children }) {
   const [clients, setClients] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    const q = query(collection(db, "clients"), orderBy("name"));
-    const unsubscribe = onSnapshot(q, (querySnapshot) => {
-      const clientsList = [];
-      querySnapshot.forEach((doc) => {
-        clientsList.push({ id: doc.id, ...doc.data() });
+  const initialized = useRef(false);
+
+  const migrateSearchIndex = async () => {
+    try {
+      const snap = await getDocs(collection(db, "clients"));
+      let updated = 0;
+      const promises = [];
+
+      snap.forEach((d) => {
+        const data = d.data();
+        if (!data.searchIndex || data.searchIndex.length === 0) {
+          const newIndex = buildSearchIndex(data.name, data.businessName);
+          promises.push(
+            updateDoc(doc(db, "clients", d.id), { searchIndex: newIndex }),
+          );
+          updated++;
+        }
       });
-      
-      if (clientsList.length === 0) {
-        const initialClients = [
-          { name: "Juan Perez", phone: "3001234567", address: "Centro", location: "Cerca al parque", notes: "Solo recibe antes de las 11am", email: "juan@example.com", alertDays: 0, prepMinutes: 15, deliveryMinutes: 30, lastOrderDate: null, photo: null },
-          { name: "Maria Lopez", phone: "3019876543", address: "Norte", location: "Esquina verde", notes: "", email: "maria@example.com", alertDays: 0, prepMinutes: 20, deliveryMinutes: 45, lastOrderDate: null, photo: null },
-        ];
-        
-        const addInitialClients = async () => {
-          for (const client of initialClients) {
-            await addDoc(collection(db, "clients"), client);
-          }
-        };
-        addInitialClients();
-      }
-      
-      setClients(clientsList);
-      setLoading(false);
-    }, (error) => {
-      console.error("Error al cargar clientes:", error);
-      setLoading(false);
-    });
 
-    return () => unsubscribe();
-  }, []);
+      await Promise.all(promises);
+      return { total: snap.size, updated };
+    } catch (error) {
+      console.error("Error en migración:", error);
+      return { total: 0, updated: 0, error };
+    }
+  };
+
+  if (typeof window !== "undefined") {
+    window.__migrateClientSearchIndex = migrateSearchIndex;
+  }
+
+  const searchClients = async (rawTerm) => {
+    const term = normalizeTerm(rawTerm);
+    if (term.length < 2) return [];
+
+    const words = term.split(" ").filter((w) => w.length >= 2);
+    const end = term + "\uf8ff";
+
+    try {
+      const queries = [];
+
+      queries.push(
+        getDocs(
+          query(
+            collection(db, "clients"),
+            orderBy("name"),
+            startAt(term),
+            endAt(end),
+            limit(10),
+          ),
+        ).catch(() => ({ forEach: () => { } })),
+      );
+
+      queries.push(
+        getDocs(
+          query(
+            collection(db, "clients"),
+            orderBy("businessName"),
+            startAt(term),
+            endAt(end),
+            limit(10),
+          ),
+        ).catch(() => ({ forEach: () => { } })),
+      );
+
+      queries.push(
+        getDocs(
+          query(
+            collection(db, "clients"),
+            where("searchIndex", "array-contains", term.replace(/\s+/g, "")),
+            limit(10),
+          ),
+        ).catch(() => ({ forEach: () => { } })),
+      );
+
+      words.slice(0, 3).forEach((word) => {
+        queries.push(
+          getDocs(
+            query(
+              collection(db, "clients"),
+              where("searchIndex", "array-contains", word),
+              limit(10),
+            ),
+          ).catch(() => ({ forEach: () => { } })),
+        );
+      });
+
+      const snaps = await Promise.all(queries);
+
+      const map = new Map();
+      snaps.forEach((snap) => {
+        snap.forEach((d) => {
+          if (!map.has(d.id)) {
+            map.set(d.id, { id: d.id, ...d.data() });
+          }
+        });
+      });
+
+      return Array.from(map.values()).sort((a, b) =>
+        (a.name || "").localeCompare(b.name || ""),
+      );
+    } catch (error) {
+      console.error("Error buscando clientes:", error);
+      return [];
+    }
+  };
 
   const updateLastOrderDate = async (clientId, orderDate) => {
     if (!clientId) return;
     try {
       const clientRef = doc(db, "clients", clientId);
       await updateDoc(clientRef, {
-        lastOrderDate: orderDate || new Date()
+        lastOrderDate: orderDate || new Date(),
       });
     } catch (error) {
       console.error("Error al actualizar última fecha de pedido:", error);
@@ -68,18 +188,26 @@ export function ClientProvider({ children }) {
       return false;
     }
 
-    const exists = clients.some(
-      (c) => c.phone === newClient.phone
-    );
-
-    if (exists) {
-      alert("❌ Ya existe un cliente con ese teléfono");
-      return false;
+    try {
+      const dupSnap = await getDocs(
+        query(
+          collection(db, "clients"),
+          where("phone", "==", newClient.phone),
+          limit(1),
+        ),
+      );
+      if (!dupSnap.empty) {
+        alert("❌ Ya existe un cliente con ese teléfono");
+        return false;
+      }
+    } catch (error) {
+      console.warn("No se pudo verificar duplicado:", error);
     }
 
     try {
       const clientData = {
         name: newClient.name,
+        businessName: newClient.businessName || "",
         phone: newClient.phone,
         address: newClient.address || "",
         location: newClient.location || "",
@@ -90,10 +218,14 @@ export function ClientProvider({ children }) {
         prepMinutes: Number(newClient.prepMinutes) || 15,
         deliveryMinutes: Number(newClient.deliveryMinutes) || 30,
         lastOrderDate: null,
+        searchIndex: buildSearchIndex(newClient.name, newClient.businessName),
+        specialPrices: newClient.specialPrices || {},
+        loyaltyCard: newClient.loyaltyCard || null,
       };
       const docRef = await addDoc(collection(db, "clients"), clientData);
+
       alert("✅ Cliente creado");
-      return true;
+      return { id: docRef.id, ...clientData };
     } catch (error) {
       console.error("Error al crear cliente:", error);
       alert("❌ Error al crear cliente");
@@ -109,8 +241,9 @@ export function ClientProvider({ children }) {
 
     try {
       const clientRef = doc(db, "clients", updatedClient.id);
-      await updateDoc(clientRef, {
+      const updatedData = {
         name: updatedClient.name,
+        businessName: updatedClient.businessName || "",
         phone: updatedClient.phone,
         address: updatedClient.address || "",
         location: updatedClient.location || "",
@@ -120,8 +253,16 @@ export function ClientProvider({ children }) {
         alertDays: Number(updatedClient.alertDays) || 0,
         prepMinutes: Number(updatedClient.prepMinutes) || 15,
         deliveryMinutes: Number(updatedClient.deliveryMinutes) || 30,
-      });
-      
+        searchIndex: buildSearchIndex(
+          updatedClient.name,
+          updatedClient.businessName,
+        ),
+        specialPrices: updatedClient.specialPrices || {},
+        loyaltyCard: updatedClient.loyaltyCard || null,
+      };
+
+      await updateDoc(clientRef, updatedData);
+
       alert("✅ Cliente actualizado");
       return true;
     } catch (error) {
@@ -142,9 +283,25 @@ export function ClientProvider({ children }) {
     }
   };
 
+  const updateClientLoyalty = async (clientId, loyaltyCard) => {
+    try {
+      const clientRef = doc(db, "clients", clientId);
+      await updateDoc(clientRef, { loyaltyCard });
+      return true;
+    } catch (error) {
+      console.error("Error al actualizar tarjeta de fidelidad:", error);
+      return false;
+    }
+  };
+
   const deleteClient = async (id) => {
-    if (!confirm("¿Eliminar este cliente? Se eliminarán también sus pedidos asociados.")) return false;
-    
+    if (
+      !confirm(
+        "¿Eliminar este cliente? Se eliminarán también sus pedidos asociados.",
+      )
+    )
+      return false;
+
     try {
       await deleteDoc(doc(db, "clients", id));
       alert("✅ Cliente eliminado");
@@ -156,35 +313,88 @@ export function ClientProvider({ children }) {
     }
   };
 
-  const getInactiveClients = () => {
-    const today = new Date();
-    const inactive = [];
-    
-    clients.forEach(client => {
-      if (!client.alertDays || client.alertDays <= 0) return;
-      if (!client.lastOrderDate) return;
-      
-      let lastDate;
-      if (client.lastOrderDate?.toDate) {
-        lastDate = client.lastOrderDate.toDate();
-      } else {
-        lastDate = new Date(client.lastOrderDate);
-      }
-      
-      if (isNaN(lastDate.getTime())) return;
-      
-      const daysDiff = Math.floor((today - lastDate) / (1000 * 60 * 60 * 24));
-      
-      if (daysDiff >= client.alertDays) {
-        inactive.push({
-          ...client,
-          daysInactive: daysDiff,
-          expectedDays: client.alertDays
-        });
-      }
-    });
-    
-    return inactive.sort((a, b) => b.daysInactive - a.daysInactive);
+  const getInactiveClients = () => [];
+
+  const applyLoyaltyAfterOrder = async (clientId, items) => {
+    if (!clientId || !items || items.length === 0) return null;
+
+    try {
+      const clientRef = doc(db, "clients", clientId);
+      const clientSnap = await getDocs(
+        query(collection(db, "clients"), where("__name__", "==", clientId)),
+      );
+      if (clientSnap.empty) return null;
+
+      const client = clientSnap.docs[0].data();
+      const loyalty = client.loyaltyCard;
+
+      if (!loyalty || !loyalty.enabled || !loyalty.productId) return null;
+
+      const ruleQty = Number(loyalty.ruleQuantity) || 10;
+      const boughtItem = items.find((i) => i.id === loyalty.productId);
+
+      if (!boughtItem) return null;
+
+      const paidQty = boughtItem.qty || 0;
+      const currentCount = Number(loyalty.count) || 0;
+      const currentFree = Number(loyalty.freeAvailable) || 0;
+
+      const newCount = currentCount + paidQty;
+      const totalFree = currentFree + Math.floor(newCount / ruleQty);
+      const remainingCount = newCount % ruleQty;
+
+      const updatedLoyalty = {
+        ...loyalty,
+        count: remainingCount,
+        freeAvailable: totalFree,
+        lastUpdated: new Date(),
+      };
+
+      await updateDoc(clientRef, { loyaltyCard: updatedLoyalty });
+
+      return {
+        loyalty: updatedLoyalty,
+        gainedFree: totalFree - currentFree,
+      };
+    } catch (error) {
+      console.error("Error aplicando tarjeta de fidelidad:", error);
+      return null;
+    }
+  };
+
+  const consumeLoyaltyFree = async (clientId, quantity) => {
+    if (!clientId || !quantity || quantity <= 0) return null;
+
+    try {
+      const clientSnap = await getDocs(
+        query(collection(db, "clients"), where("__name__", "==", clientId)),
+      );
+      if (clientSnap.empty) return null;
+
+      const clientRef = doc(db, "clients", clientId);
+      const client = clientSnap.docs[0].data();
+      const loyalty = client.loyaltyCard;
+
+      if (!loyalty || !loyalty.enabled) return null;
+
+      const currentFree = Number(loyalty.freeAvailable) || 0;
+      const toConsume = Math.min(quantity, currentFree);
+
+      if (toConsume <= 0) return null;
+
+      const updatedLoyalty = {
+        ...loyalty,
+        freeAvailable: currentFree - toConsume,
+        lastUpdated: new Date(),
+      };
+
+      await updateDoc(clientRef, { loyaltyCard: updatedLoyalty });
+
+      return updatedLoyalty;
+    } catch (error) {
+      console.error("Error consumiendo gratis:", error);
+      return null;
+    }
   };
 
   return (
@@ -196,8 +406,13 @@ export function ClientProvider({ children }) {
         updateClient,
         deleteClient,
         updateClientPhoto,
+        updateClientLoyalty,
         updateLastOrderDate,
         getInactiveClients,
+        searchClients,
+        buildSearchIndex,
+        applyLoyaltyAfterOrder,
+        consumeLoyaltyFree,
       }}
     >
       {children}

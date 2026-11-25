@@ -1184,3 +1184,100 @@
     align-items: flex-start;
   }
 }
+
+.dash-filter-loading {
+  color: #2563eb;
+  font-weight: 600;
+}
+
+.dash-success-box {
+  padding: 16px 20px;
+  background: #f0fdf4;
+  border: 1.5px solid #86efac;
+  border-radius: 12px;
+  color: #15803d;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 16px;
+}
+
+.dash-recent-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #475569;
+  margin-top: 16px;
+  margin-bottom: 10px;
+}
+
+.dash-closing-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.dash-closing-header strong {
+  font-size: 13px;
+}
+
+.dash-closing-badge {
+  font-size: 10px;
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-weight: 700;
+}
+
+.dash-closing-badge.approved {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.dash-closing-badge.rejected {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.dash-closing-badge.pending {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.dash-closing-date {
+  font-size: 11px;
+  color: #94a3b8;
+  margin-bottom: 4px;
+}
+
+.dash-closing-cash {
+  font-size: 12px;
+  color: #475569;
+}
+
+.dash-closing-diff {
+  font-size: 11px;
+  font-weight: 700;
+  margin-top: 4px;
+}
+
+.dash-closing-diff.bad {
+  color: #ef4444;
+}
+
+.dash-closing-diff.good {
+  color: #16a34a;
+}
+
+.expense-chevron {
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 18px;
+  margin-left: 8px;
+}
+
+.dash-empty-text {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.dash-expense-concept {
+  color: #475569;
+}

@@ -17,14 +17,6 @@ export default function Products() {
     deleteProduct,
   } = useContext(ProductContext);
 
-  if (user?.role !== "gerencia" && user?.role !== "planta") {
-    return (
-      <div style={{ padding: "20px", textAlign: "center" }}>
-        <p>No tienes acceso a esta sección</p>
-      </div>
-    );
-  }
-
   const [form, setForm] = useState({
     id: null,
     name: "",
@@ -35,6 +27,19 @@ export default function Products() {
   const [selectedImage, setSelectedImage] = useState(null);
   const [selectedImageName, setSelectedImageName] = useState("");
   const fileInputRef = useRef(null);
+
+  // Modal de confirmación para eliminar (reemplaza al confirm() del navegador)
+  const [productToDelete, setProductToDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const deleteLock = useRef(false);
+
+  if (user?.role !== "gerencia" && user?.role !== "planta") {
+    return (
+      <div style={{ padding: "20px", textAlign: "center" }}>
+        <p>No tienes acceso a esta sección</p>
+      </div>
+    );
+  }
 
   const handleChange = (e) => {
     setForm({ ...form, [e.target.name]: e.target.value });
@@ -61,10 +66,11 @@ export default function Products() {
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
+  // El contexto ya muestra el toast de éxito/error de crear y actualizar
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!form.name || !form.price) {
-      addToast("Completa los datos del producto", "error");
+      addToast("❌ Completa los datos del producto", "error");
       return;
     }
 
@@ -77,10 +83,7 @@ export default function Products() {
       success = await addProduct(form);
     }
 
-    if (success) {
-      resetForm();
-      addToast(editing ? "Producto actualizado" : "Producto creado", "success");
-    }
+    if (success) resetForm();
   };
 
   const handleEdit = (product) => {
@@ -92,10 +95,34 @@ export default function Products() {
     });
     setSelectedImage(product.image || null);
     setEditing(true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const handleDelete = (id) => {
-    deleteProduct(id);
+  const handleDelete = (product) => {
+    setProductToDelete(product);
+  };
+
+  const confirmDelete = async () => {
+    if (deleteLock.current || !productToDelete) return;
+    deleteLock.current = true;
+    setDeleting(true);
+
+    try {
+      const ok = await deleteProduct(productToDelete.id);
+      if (ok) {
+        // Si se estaba editando justo este producto, limpia el formulario
+        if (form.id === productToDelete.id) resetForm();
+        setProductToDelete(null);
+      }
+    } finally {
+      deleteLock.current = false;
+      setDeleting(false);
+    }
+  };
+
+  const cancelDelete = () => {
+    if (deleting) return;
+    setProductToDelete(null);
   };
 
   return (
@@ -203,6 +230,41 @@ export default function Products() {
           />
         ))}
       </div>
+
+      {/* MODAL DE CONFIRMACIÓN PARA ELIMINAR */}
+      {productToDelete && (
+        <div className="products-confirm-overlay" onClick={cancelDelete}>
+          <div
+            className="products-confirm-box"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="products-confirm-icon">
+              <Icons.Trash size={26} />
+            </div>
+            <h3 className="products-confirm-title">¿Eliminar producto?</h3>
+            <p className="products-confirm-text">
+              Se eliminará <strong>{productToDelete.name}</strong> de forma
+              permanente. Esta acción no se puede deshacer.
+            </p>
+            <div className="products-confirm-buttons">
+              <button
+                className="products-confirm-cancel"
+                onClick={cancelDelete}
+                disabled={deleting}
+              >
+                Cancelar
+              </button>
+              <button
+                className="products-confirm-danger"
+                onClick={confirmDelete}
+                disabled={deleting}
+              >
+                {deleting ? "Eliminando..." : "Sí, eliminar"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -253,7 +315,7 @@ function ProductCard({ product, onEdit, onDelete }) {
           </button>
           <button
             className="product-btn-delete"
-            onClick={() => onDelete(product.id)}
+            onClick={() => onDelete(product)}
           >
             <Icons.Trash size={14} />
           </button>

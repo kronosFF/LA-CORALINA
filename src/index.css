@@ -7,16 +7,34 @@
 
 /* 🔥 FUENTE GLOBAL */
 body {
-  font-family: 'Sora', sans-serif;
+  font-family: "Sora", sans-serif;
   background: #f1f5f9;
   color: #0f172a;
 }
 
 /* OPCIONAL: mejora inputs y botones */
 button {
-  font-family: 'Sora', sans-serif;
+  font-family: "Sora", sans-serif;
 }
 
 input {
-  font-family: 'Sora', sans-serif;
+  font-family: "Sora", sans-serif;
+}
+
+/* 📌 PANEL FIJO REUTILIZABLE (filtros, contadores, pestañas)
+   Se queda pegado justo debajo del encabezado (60px) */
+.sticky-panel {
+  position: sticky;
+  top: 60px;
+  z-index: 800; /* debajo del encabezado (900), el menú (999) y los modales (2000) */
+  background: #f1f5f9; /* mismo fondo de la página para tapar lo que pasa por debajo */
+  padding: 8px 0 4px;
+}
+
+/* En celular el panel apila muchos controles y ocuparía media pantalla.
+   Si quieres que también quede fijo en celular, borra este bloque. */
+@media (max-width: 640px) {
+  .sticky-panel {
+    position: static;
+  }
 }

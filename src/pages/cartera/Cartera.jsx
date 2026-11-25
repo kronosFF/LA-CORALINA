@@ -84,50 +84,51 @@ export default function Cartera() {
       </div>
 
       {/* FILTROS */}
-      <div className="cartera-filters">
-        <div className="cartera-filter-group">
-          <label>Vendedor</label>
-          <select
-            value={filterSeller}
-            onChange={(e) => setFilterSeller(e.target.value)}
-            className="cartera-input"
-          >
-            <option value="">Todos</option>
-            {sellers.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
+      <div className="sticky-panel">
+        <div className="cartera-filters">
+          <div className="cartera-filter-group">
+            <label>Vendedor</label>
+            <select
+              value={filterSeller}
+              onChange={(e) => setFilterSeller(e.target.value)}
+              className="cartera-input"
+            >
+              <option value="">Todos</option>
+              {sellers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          {filterSeller && (
+            <button
+              className="cartera-clear-btn"
+              onClick={() => setFilterSeller("")}
+            >
+              Limpiar
+            </button>
+          )}
         </div>
-        {filterSeller && (
+
+        {/* TABS */}
+        <div className="cartera-tabs">
           <button
-            className="cartera-clear-btn"
-            onClick={() => setFilterSeller("")}
+            className={`cartera-tab ${tab === "todos" ? "active" : ""}`}
+            onClick={() => setTab("todos")}
           >
-            Limpiar
+            Todos los clientes
+            <span className="cartera-tab-count">{allClients.length}</span>
           </button>
-        )}
+          <button
+            className={`cartera-tab ${tab === "novedad" ? "active" : ""}`}
+            onClick={() => setTab("novedad")}
+          >
+            🚨 Con novedad
+            <span className="cartera-tab-count">{noveltyClients.length}</span>
+          </button>
+        </div>
       </div>
-
-      {/* TABS */}
-      <div className="cartera-tabs">
-        <button
-          className={`cartera-tab ${tab === "todos" ? "active" : ""}`}
-          onClick={() => setTab("todos")}
-        >
-          Todos los clientes
-          <span className="cartera-tab-count">{allClients.length}</span>
-        </button>
-        <button
-          className={`cartera-tab ${tab === "novedad" ? "active" : ""}`}
-          onClick={() => setTab("novedad")}
-        >
-          🚨 Con novedad
-          <span className="cartera-tab-count">{noveltyClients.length}</span>
-        </button>
-      </div>
-
       {/* LISTA */}
       {loading && (
         <div className="jornada-empty">
@@ -153,9 +154,8 @@ export default function Cartera() {
           return (
             <div
               key={client.clientId}
-              className={`cartera-client-card ${
-                client.overdueCount > 0 ? "overdue" : ""
-              }`}
+              className={`cartera-client-card ${client.overdueCount > 0 ? "overdue" : ""
+                }`}
               onClick={() => navigate(`/cartera/cliente/${client.clientId}`)}
             >
               <div className="cartera-client-left">

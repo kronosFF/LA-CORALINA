@@ -29,3 +29,23 @@ export function formatDurationShort(seconds) {
   if (hours > 0) return `${hours}h ${minutes}m`;
   return `${minutes}m`;
 }
+
+// Fecha y hora legible. Acepta Timestamp de Firestore, Date o string.
+// Ejemplo: 24/11/2026, 09:49 p. m.
+export function formatDateTime(value) {
+  if (!value) return "—";
+  const d = value?.toDate ? value.toDate() : new Date(value);
+  if (isNaN(d.getTime())) return "—";
+  return d.toLocaleString("es-CO", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
+}
+
+// Fecha del pedido. Si no tiene createdAt, usa la hora en que entró a preparación.
+export const getOrderDate = (order) =>
+  order?.createdAt || order?.timestamps?.preparacion || null;

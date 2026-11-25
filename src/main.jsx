@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./index.css";
 
+import { ToastProvider } from "./context/ToastContext";
 import { AuthProvider } from "./context/AuthContext";
 import { ProductProvider } from "./context/ProductContext";
 import { ClientProvider } from "./context/ClientContext";
@@ -44,22 +45,24 @@ migrateExistingOrders();
 
 ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>
-    <AuthProvider>
-      <ProductProvider>
-        <ClientProvider>
-          <OrderProvider>
-            <EmptyBottleProvider>
-              <AssignmentProvider>
-                <CashClosingProvider>
-                  <ReceivableProvider>
-                    <App />
-                  </ReceivableProvider>
-                </CashClosingProvider>
-              </AssignmentProvider>
-            </EmptyBottleProvider>
-          </OrderProvider>
-        </ClientProvider>
-      </ProductProvider>
-    </AuthProvider>
+    <ToastProvider>
+      <AuthProvider>
+        <ProductProvider>
+          <ClientProvider>
+            <OrderProvider>
+              <EmptyBottleProvider>
+                <AssignmentProvider>
+                  <CashClosingProvider>
+                    <ReceivableProvider>
+                      <App />
+                    </ReceivableProvider>
+                  </CashClosingProvider>
+                </AssignmentProvider>
+              </EmptyBottleProvider>
+            </OrderProvider>
+          </ClientProvider>
+        </ProductProvider>
+      </AuthProvider>
+    </ToastProvider>
   </React.StrictMode>,
 );
