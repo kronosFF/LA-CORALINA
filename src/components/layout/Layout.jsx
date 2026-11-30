@@ -1,11 +1,10 @@
-import { useState, useContext } from "react";
+import { useState } from "react";
 import Sidebar from "../sidebar/Sidebar";
 import NotificationBell from "../notificationBell/NotificationBell";
-import { AuthContext } from "../../context/AuthContext";
+import OfflineBanner from "../OfflineBanner";
 import "./Layout.css";
 
 export default function Layout({ children }) {
-  const { user } = useContext(AuthContext);
   const [open, setOpen] = useState(false);
 
   return (
@@ -31,6 +30,8 @@ export default function Layout({ children }) {
           <div className="layout-content">{children}</div>
         </div>
       </div>
+
+      <OfflineBanner />
     </div>
   );
 }

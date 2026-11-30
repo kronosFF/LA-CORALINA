@@ -1,42 +1,92 @@
-import React, { createContext, useState, useEffect } from "react";
-import { 
-  collection, 
-  getDocs, 
-  addDoc, 
+import React, {
+  createContext,
+  useState,
+  useEffect,
+  useCallback,
+} from "react";
+import {
+  collection,
+  getDocs,
+  addDoc,
   query,
   orderBy,
   where,
-  onSnapshot
+  onSnapshot,
 } from "firebase/firestore";
 import { db } from "../config/firebase";
 
 export const EmptyBottleContext = createContext();
 
 export function EmptyBottleProvider({ children }) {
+  // Reportes de vacíos devueltos por el vendedor (en vivo)
   const [emptyBottleRecords, setEmptyBottleRecords] = useState([]);
   const [loading, setLoading] = useState(true);
 
+  // Cargas del tablero (todas las fechas). Se cargan bajo demanda
+  // con refreshBottleLoads() para no gastar lecturas en cada sesión.
+  const [bottleLoads, setBottleLoads] = useState([]);
+  const [loadingBottleLoads, setLoadingBottleLoads] = useState(false);
+
   useEffect(() => {
-    const q = query(collection(db, "emptyBottleRecords"), orderBy("date", "desc"));
-    
-    const unsubscribe = onSnapshot(q, (querySnapshot) => {
-      const records = [];
-      querySnapshot.forEach((doc) => {
-        records.push({ id: doc.id, ...doc.data() });
-      });
-      setEmptyBottleRecords(records);
-      setLoading(false);
-    }, (error) => {
-      console.error("Error al cargar reportes:", error);
-      setLoading(false);
-    });
+    const q = query(
+      collection(db, "emptyBottleRecords"),
+      orderBy("date", "desc"),
+    );
+
+    const unsubscribe = onSnapshot(
+      q,
+      (querySnapshot) => {
+        const records = [];
+        querySnapshot.forEach((d) => {
+          records.push({ id: d.id, ...d.data() });
+        });
+        setEmptyBottleRecords(records);
+        setLoading(false);
+      },
+      (error) => {
+        console.error("Error al cargar reportes:", error);
+        setLoading(false);
+      },
+    );
 
     return () => unsubscribe();
   }, []);
 
-  const addEmptyBottleReport = async (sellerId, sellerName, reportedQuantity, date, comment) => {
-    if (reportedQuantity === undefined || reportedQuantity < 0) {
-      alert("❌ La cantidad debe ser mayor o igual a 0");
+  // ==========================================
+  // Cargar todas las cargas del tablero
+  // ==========================================
+  const refreshBottleLoads = useCallback(async () => {
+    setLoadingBottleLoads(true);
+    try {
+      const snap = await getDocs(collection(db, "dailyLoads"));
+      const list = [];
+      snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
+      setBottleLoads(list);
+      return list;
+    } catch (error) {
+      console.error("Error al cargar cargas del tablero:", error);
+      return [];
+    } finally {
+      setLoadingBottleLoads(false);
+    }
+  }, []);
+
+  // ==========================================
+  // Registrar vacíos entregados por el vendedor
+  // ==========================================
+  const addEmptyBottleReport = async (
+    sellerId,
+    sellerName,
+    reportedQuantity,
+    date,
+    comment,
+  ) => {
+    if (
+      reportedQuantity === undefined ||
+      reportedQuantity === null ||
+      Number(reportedQuantity) <= 0
+    ) {
+      alert("❌ La cantidad debe ser mayor a 0");
       return false;
     }
 
@@ -49,7 +99,9 @@ export function EmptyBottleProvider({ children }) {
         comment: comment || "",
         createdAt: new Date(),
       });
-      alert(`✅ Reporte de ${sellerName} guardado: ${reportedQuantity} botellones vacíos`);
+      alert(
+        `✅ Reporte de ${sellerName} guardado: ${reportedQuantity} botellones vacíos`,
+      );
       return true;
     } catch (error) {
       console.error("Error al guardar reporte:", error);
@@ -60,19 +112,22 @@ export function EmptyBottleProvider({ children }) {
 
   const getEmptyBottleRecords = async (filters = {}) => {
     try {
-      let q = query(collection(db, "emptyBottleRecords"), orderBy("date", "desc"));
-      
+      let q = query(
+        collection(db, "emptyBottleRecords"),
+        orderBy("date", "desc"),
+      );
+
       if (filters.sellerId) {
         q = query(q, where("sellerId", "==", filters.sellerId));
       }
       if (filters.sellerName) {
         q = query(q, where("sellerName", "==", filters.sellerName));
       }
-      
+
       const querySnapshot = await getDocs(q);
       const records = [];
-      querySnapshot.forEach((doc) => {
-        records.push({ id: doc.id, ...doc.data() });
+      querySnapshot.forEach((d) => {
+        records.push({ id: d.id, ...d.data() });
       });
       return records;
     } catch (error) {
@@ -81,55 +136,67 @@ export function EmptyBottleProvider({ children }) {
     }
   };
 
+  // ¿Es un producto de tipo botellón retornable?
   const isBottleProduct = (productName) => {
-    const name = productName.toLowerCase();
-    return name.includes("botellón") || 
-           name.includes("botellon") || 
-           name.includes("20l") || 
-           name.includes("20 l") ||
-           name.includes("retornable");
+    const name = (productName || "").toLowerCase();
+    return (
+      name.includes("botellón") ||
+      name.includes("botellon") ||
+      name.includes("20l") ||
+      name.includes("20 l") ||
+      name.includes("retornable")
+    );
   };
 
-  const getDebtBySeller = (seller, orders) => {
+  // ==========================================
+  // DEUDA DE VACÍOS POR VENDEDOR
+  //
+  // Debe = botellones asignados al tablero
+  //        − botellones devueltos llenos al cerrar jornada
+  //        − vacíos reportados por el vendedor
+  // ==========================================
+  const getDebtBySeller = (seller) => {
     const sellerId = seller.id;
     const sellerName = seller.name;
 
-    const sellerOrders = orders.filter((o) => {
-      if (o.sellerId && o.sellerId === sellerId) return true;
-      if (!o.sellerId && o.sellerName === sellerName) return true;
-      return false;
-    }).filter((o) => o.status === "entregado");
+    let totalAssigned = 0;
+    let totalReturnedFull = 0;
 
-    let totalSold = 0;
-    sellerOrders.forEach((order) => {
-      if (order.items && order.items.length > 0) {
-        order.items.forEach((item) => {
-          if (isBottleProduct(item.name)) {
-            totalSold += item.qty;
-          }
+    bottleLoads
+      .filter((l) => l.sellerId === sellerId)
+      .forEach((load) => {
+        (load.items || []).forEach((item) => {
+          if (!isBottleProduct(item.name)) return;
+          totalAssigned += Number(item.assignedQty) || 0;
+          // returnedQty solo tiene valor cuando se cerró la jornada
+          totalReturnedFull += Number(item.returnedQty) || 0;
         });
-      }
-    });
+      });
 
-    const sellerReports = emptyBottleRecords.filter(
-      (r) => (r.sellerId === sellerId || r.sellerName === sellerName)
-    );
-    const totalReported = sellerReports.reduce((acc, r) => acc + (r.reportedQuantity || 0), 0);
+    const netOut = totalAssigned - totalReturnedFull;
 
-    const debt = totalSold - totalReported;
+    const totalReported = emptyBottleRecords
+      .filter((r) => r.sellerId === sellerId || (!r.sellerId && r.sellerName === sellerName))
+      .reduce((acc, r) => acc + (Number(r.reportedQuantity) || 0), 0);
+
+    const balance = netOut - totalReported;
 
     return {
       sellerId,
       sellerName,
-      totalSold,
+      totalAssigned,
+      totalReturnedFull,
+      netOut,
+      totalSold: netOut, // compatibilidad con código anterior
       totalReported,
-      debt: debt > 0 ? debt : 0,
+      debt: balance > 0 ? balance : 0,
+      surplus: balance < 0 ? Math.abs(balance) : 0,
     };
   };
 
-  const getAllDebts = (users, orders) => {
-    const sellers = users.filter((u) => u.role === "vendedor");
-    return sellers.map((seller) => getDebtBySeller(seller, orders));
+  const getAllDebts = (users) => {
+    const sellers = (users || []).filter((u) => u.role === "vendedor");
+    return sellers.map((seller) => getDebtBySeller(seller));
   };
 
   return (
@@ -137,6 +204,9 @@ export function EmptyBottleProvider({ children }) {
       value={{
         emptyBottleRecords,
         loading,
+        bottleLoads,
+        loadingBottleLoads,
+        refreshBottleLoads,
         addEmptyBottleReport,
         getEmptyBottleRecords,
         getDebtBySeller,

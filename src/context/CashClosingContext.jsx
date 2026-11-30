@@ -8,10 +8,13 @@ import {
   where,
   onSnapshot,
   getDocs,
+  getDoc,
   orderBy,
   limit,
+  runTransaction,
 } from "firebase/firestore";
 import { db } from "../config/firebase";
+import { reportError } from "../utils/errorReporter";
 
 export const CashClosingContext = createContext();
 
@@ -293,7 +296,7 @@ export function CashClosingProvider({ children }) {
         where("date", "==", dateKey)
       );
       const existingSnap = await getDocs(q);
-      
+
       if (!existingSnap.empty) {
         return true;
       }
@@ -326,10 +329,35 @@ export function CashClosingProvider({ children }) {
     }
   };
 
+  // Cambia el estado SOLO si sigue pendiente (dos personas a la vez no se pisan)
+  const transitionClosing = async (closingId, updates) => {
+    const ref = doc(db, "cashClosings", closingId);
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) throw new Error("CLOSING_NOT_FOUND");
+      if (snap.data().status !== "pendiente_aprobacion") {
+        throw new Error("CLOSING_ALREADY_PROCESSED");
+      }
+      tx.update(ref, updates);
+    });
+  };
+
+  const reportClosingError = (error, code, fallbackMessage) => {
+    if (error?.message === "CLOSING_NOT_FOUND") {
+      return reportError({ code: "ERR-CLO-001", message: "El cuadre ya no existe" });
+    }
+    if (error?.message === "CLOSING_ALREADY_PROCESSED") {
+      return reportError({
+        code: "ERR-CLO-002",
+        message: "Este cuadre ya fue procesado por otra persona. Recarga la página.",
+      });
+    }
+    return reportError({ code, message: fallbackMessage, error });
+  };
+
   const approveClosing = async (closingId, user, comment = "") => {
     try {
-      const ref = doc(db, "cashClosings", closingId);
-      await updateDoc(ref, {
+      await transitionClosing(closingId, {
         status: "aprobado",
         approvedAt: new Date(),
         approvedBy: { id: user.id, name: user.name },
@@ -337,66 +365,73 @@ export function CashClosingProvider({ children }) {
       });
       return true;
     } catch (error) {
-      console.error("Error al aprobar cuadre:", error);
+      reportClosingError(error, "ERR-CLO-003", "No se pudo aprobar el cuadre");
       return false;
     }
   };
 
   const rejectClosing = async (closingId, user, reason) => {
     if (!reason || !reason.trim()) {
+      reportError({
+        code: "ERR-CLO-004",
+        message: "El motivo del rechazo es obligatorio",
+      });
       return false;
     }
 
     try {
-      const ref = doc(db, "cashClosings", closingId);
-      await updateDoc(ref, {
+      await transitionClosing(closingId, {
         status: "rechazado",
         rejectedAt: new Date(),
         rejectedBy: { id: user.id, name: user.name },
-        rejectReason: reason,
+        rejectReason: reason.trim(),
       });
       return true;
     } catch (error) {
-      console.error("Error al rechazar cuadre:", error);
+      reportClosingError(error, "ERR-CLO-005", "No se pudo rechazar el cuadre");
       return false;
     }
   };
 
   const editClosing = async (closingId, changes, reason, user) => {
     if (!reason || !reason.trim()) {
+      reportError({
+        code: "ERR-CLO-004",
+        message: "El motivo del ajuste es obligatorio",
+      });
       return false;
     }
-
-    const closing = recentClosings.find((c) => c.id === closingId);
-    if (!closing) {
-      return false;
-    }
-
-    const adjustments = [...(closing.adjustments || [])];
-
-    Object.entries(changes).forEach(([field, newValue]) => {
-      const originalValue = closing[field];
-      if (originalValue !== newValue) {
-        adjustments.push({
-          field,
-          originalValue,
-          newValue,
-          reason,
-          adjustedBy: { id: user.id, name: user.name },
-          adjustedAt: new Date(),
-        });
-      }
-    });
 
     try {
       const ref = doc(db, "cashClosings", closingId);
-      await updateDoc(ref, {
-        ...changes,
-        adjustments,
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists()) throw new Error("CLOSING_NOT_FOUND");
+        const closing = snap.data();
+        if (closing.status !== "pendiente_aprobacion") {
+          throw new Error("CLOSING_ALREADY_PROCESSED");
+        }
+
+        const adjustments = [...(closing.adjustments || [])];
+        Object.entries(changes).forEach(([field, newValue]) => {
+          const originalValue = closing[field];
+          if (originalValue !== newValue) {
+            adjustments.push({
+              field,
+              originalValue: originalValue ?? null,
+              newValue,
+              reason: reason.trim(),
+              adjustedBy: { id: user.id, name: user.name },
+              adjustedAt: new Date(),
+            });
+          }
+        });
+
+        tx.update(ref, { ...changes, adjustments });
       });
       return true;
     } catch (error) {
-      console.error("Error al editar cuadre:", error);
+      reportClosingError(error, "ERR-CLO-006", "No se pudo editar el cuadre");
       return false;
     }
   };

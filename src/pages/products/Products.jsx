@@ -45,16 +45,16 @@ export default function Products() {
     setForm({ ...form, [e.target.name]: e.target.value });
   };
 
-  const handleImageUpload = (e) => {
+  const handleImageUpload = async (e) => {
     const file = e.target.files[0];
-    if (file) {
-      setSelectedImageName(file.name);
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setSelectedImage(reader.result);
-        setForm({ ...form, image: reader.result });
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    setSelectedImageName(file.name);
+    try {
+      const compressed = await compressImage(file);
+      setSelectedImage(compressed);
+      setForm((f) => ({ ...f, image: compressed }));
+    } catch (error) {
+      reportError({ code: "ERR-IMG-001", message: "No se pudo procesar la imagen", process: "Imagen de producto", error });
     }
   };
 

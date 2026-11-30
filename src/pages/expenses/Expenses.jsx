@@ -57,15 +57,14 @@ export default function Expenses() {
   const getCategoryIcon = (cat) =>
     categories.find((c) => c.value === cat)?.icon || "📌";
 
-  const handleReceiptUpload = (e) => {
+  const handleReceiptUpload = async (e) => {
     const file = e.target.files[0];
-    if (file) {
-      setReceiptName(file.name);
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setReceipt(reader.result);
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    setReceiptName(file.name);
+    try {
+      setReceipt(await compressImage(file));
+    } catch (error) {
+      reportError({ code: "ERR-IMG-001", message: "No se pudo procesar la imagen", process: "Comprobante de gasto", error });
     }
   };
 
@@ -359,11 +358,11 @@ export default function Expenses() {
               style={
                 highlighted
                   ? {
-                      background: "#eff6ff",
-                      border: "2px solid #2563eb",
-                      borderRadius: "14px",
-                      padding: "16px 12px",
-                    }
+                    background: "#eff6ff",
+                    border: "2px solid #2563eb",
+                    borderRadius: "14px",
+                    padding: "16px 12px",
+                  }
                   : undefined
               }
             >

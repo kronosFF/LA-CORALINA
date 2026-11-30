@@ -11,6 +11,40 @@ import { db } from "../../config/firebase";
 import Icons from "../../components/icons/Icons";
 import "./CreateOrder.css";
 
+// Identificador único de UN pedido. Se crea al abrir el formulario y se
+// conserva hasta que el pedido se guarda bien. Si el guardado se repite
+// (doble clic, mala señal), el sistema reconoce que es el mismo pedido.
+const newRequestId = () => {
+  const random =
+    typeof crypto !== "undefined" && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `ord_${random}`;
+};
+
+const EMPTY_CLIENT = {
+  id: null,
+  name: "",
+  businessName: "",
+  phone: "",
+  address: "",
+  location: "",
+  notes: "",
+  prepMinutes: 15,
+  deliveryMinutes: 30,
+  specialPrices: {},
+  loyaltyCard: null,
+};
+
+const EMPTY_NEW_CLIENT = {
+  name: "",
+  businessName: "",
+  phone: "",
+  address: "",
+  location: "",
+  notes: "",
+};
+
 export default function CreateOrder() {
   const { addOrder, getOrdersBySellerAndDate } = useContext(OrderContext);
   const { products } = useContext(ProductContext);
@@ -27,19 +61,7 @@ export default function CreateOrder() {
   const isVendedor = user?.role === "vendedor";
 
   const [clientSearch, setClientSearch] = useState("");
-  const [client, setClient] = useState({
-    id: null,
-    name: "",
-    businessName: "",
-    phone: "",
-    address: "",
-    location: "",
-    notes: "",
-    prepMinutes: 15,
-    deliveryMinutes: 30,
-    specialPrices: {},
-    loyaltyCard: null,
-  });
+  const [client, setClient] = useState(EMPTY_CLIENT);
 
   const debouncedClientSearch = useDebounce(clientSearch, 400);
   const [clientResults, setClientResults] = useState([]);
@@ -47,14 +69,7 @@ export default function CreateOrder() {
   const [hasSearchedClients, setHasSearchedClients] = useState(false);
 
   const [showNewClientForm, setShowNewClientForm] = useState(false);
-  const [newClient, setNewClient] = useState({
-    name: "",
-    businessName: "",
-    phone: "",
-    address: "",
-    location: "",
-    notes: "",
-  });
+  const [newClient, setNewClient] = useState(EMPTY_NEW_CLIENT);
   const [savingNewClient, setSavingNewClient] = useState(false);
   const newClientLock = useRef(false);
 
@@ -69,6 +84,9 @@ export default function CreateOrder() {
 
   const [submitting, setSubmitting] = useState(false);
   const submitLock = useRef(false);
+
+  // Identificador único del pedido que se está armando
+  const requestIdRef = useRef(newRequestId());
 
   const sellers = users.filter(
     (u) => u.role === "vendedor" && u.active !== false,
@@ -330,14 +348,7 @@ export default function CreateOrder() {
   const handleCancelNewClient = () => {
     if (savingNewClient) return;
     setShowNewClientForm(false);
-    setNewClient({
-      name: "",
-      businessName: "",
-      phone: "",
-      address: "",
-      location: "",
-      notes: "",
-    });
+    setNewClient(EMPTY_NEW_CLIENT);
   };
 
   const filteredProducts = availableProducts.filter((p) =>
@@ -493,6 +504,19 @@ export default function CreateOrder() {
     }
   };
 
+  // Vacía el formulario y prepara un identificador NUEVO para el próximo pedido
+  const resetForm = () => {
+    setClient(EMPTY_CLIENT);
+    setClientSearch("");
+    setClientResults([]);
+    setHasSearchedClients(false);
+    setShowNewClientForm(false);
+    setNewClient(EMPTY_NEW_CLIENT);
+    setItems([]);
+    setSelectedSellerId("");
+    requestIdRef.current = newRequestId();
+  };
+
   const handleSubmit = async () => {
     if (submitLock.current) return;
 
@@ -544,10 +568,27 @@ export default function CreateOrder() {
       sellerName = selectedSeller.name;
     }
 
+    // Se bloquea al instante para que un segundo clic no haga nada
     submitLock.current = true;
     setSubmitting(true);
 
     try {
+      // 0) ¿Este pedido ya se guardó en un intento anterior?
+      //    (por ejemplo, el guardado funcionó pero la respuesta no llegó por la mala señal)
+      let alreadySaved = false;
+      try {
+        const savedSnap = await getDoc(doc(db, "orders", requestIdRef.current));
+        alreadySaved = savedSnap.exists();
+      } catch (error) {
+        console.warn("No se pudo verificar si el pedido ya existía:", error);
+      }
+
+      if (alreadySaved) {
+        addToast("✅ Este pedido ya estaba guardado. No se duplicó.", "success");
+        resetForm();
+        return;
+      }
+
       const today = new Date();
       let freshOrders = [];
       try {
@@ -597,29 +638,50 @@ export default function CreateOrder() {
         isSpecialPrice: item.isSpecialPrice || false,
       }));
 
-      await addOrder({
-        client: client.name,
-        clientData: {
-          id: client.id,
-          name: client.name || "",
-          businessName: client.businessName || "",
-          phone: client.phone || "",
-          address: client.address || "",
-          location: client.location || "",
-          notes: client.notes || "",
-          prepMinutes: client.prepMinutes || 15,
-          deliveryMinutes: client.deliveryMinutes || 30,
+      // 1) Guardar el pedido con su identificador único
+      const created = await addOrder(
+        {
+          client: client.name,
+          clientData: {
+            id: client.id,
+            name: client.name || "",
+            businessName: client.businessName || "",
+            phone: client.phone || "",
+            address: client.address || "",
+            location: client.location || "",
+            notes: client.notes || "",
+            prepMinutes: client.prepMinutes || 15,
+            deliveryMinutes: client.deliveryMinutes || 30,
+          },
+          clientId: client.id,
+          sellerName: sellerName,
+          sellerId: sellerId,
+          items: itemsToSave,
+          total: total,
+          status: "preparacion",
         },
-        clientId: client.id,
-        sellerName: sellerName,
-        sellerId: sellerId,
-        items: itemsToSave,
-        total: total,
-        status: "preparacion",
-        createdAt: new Date(),
-        timestamps: { preparacion: new Date() },
-      });
+        requestIdRef.current,
+      );
 
+      // Si NO se pudo guardar: se conserva todo el formulario y el mismo
+      // identificador, para que al volver a pulsar Guardar no se duplique.
+      if (!created) {
+        addToast(
+          "No se guardó el pedido. Tus datos siguen aquí: revisa la señal y vuelve a pulsar Guardar.",
+          "error",
+        );
+        return;
+      }
+
+      // El pedido ya existía (se guardó en un intento anterior): no se
+      // repiten los efectos secundarios (tarjeta de regalo, notificación...)
+      if (created.duplicated) {
+        addToast("✅ Este pedido ya estaba guardado. No se duplicó.", "success");
+        resetForm();
+        return;
+      }
+
+      // 2) Efectos secundarios (solo cuando el pedido se creó AHORA)
       if (client.id) {
         await updateLastOrderDate(client.id, new Date());
 
@@ -648,42 +710,16 @@ export default function CreateOrder() {
           sellerId,
           "Nuevo pedido asignado",
           `Tienes un nuevo pedido para ${client.name} por $${total.toLocaleString()}`,
-          null,
+          created.id,
         );
       }
 
       addToast(
-        `Pedido creado. Vendedor: ${sellerName}. Método de pago se define al cobrar.`,
+        `Pedido #${created.numericId} creado. Vendedor: ${sellerName}. Método de pago se define al cobrar.`,
         "success",
       );
 
-      setClient({
-        id: null,
-        name: "",
-        businessName: "",
-        phone: "",
-        address: "",
-        location: "",
-        notes: "",
-        prepMinutes: 15,
-        deliveryMinutes: 30,
-        specialPrices: {},
-        loyaltyCard: null,
-      });
-      setClientSearch("");
-      setClientResults([]);
-      setHasSearchedClients(false);
-      setShowNewClientForm(false);
-      setNewClient({
-        name: "",
-        businessName: "",
-        phone: "",
-        address: "",
-        location: "",
-        notes: "",
-      });
-      setItems([]);
-      setSelectedSellerId("");
+      resetForm();
     } finally {
       submitLock.current = false;
       setSubmitting(false);
@@ -921,19 +957,7 @@ export default function CreateOrder() {
                 </div>
                 <button
                   onClick={() => {
-                    setClient({
-                      id: null,
-                      name: "",
-                      businessName: "",
-                      phone: "",
-                      address: "",
-                      location: "",
-                      notes: "",
-                      prepMinutes: 15,
-                      deliveryMinutes: 30,
-                      specialPrices: {},
-                      loyaltyCard: null,
-                    });
+                    setClient(EMPTY_CLIENT);
                     setClientSearch("");
                   }}
                   className="co-change-client-btn"
@@ -1086,6 +1110,12 @@ export default function CreateOrder() {
             <p className="co-summary-note">
               💡 El método de pago se define al cobrar el pedido.
             </p>
+            {submitting && (
+              <p className="co-summary-note">
+                ⏳ Guardando el pedido... con señal débil puede tardar. No
+                pulses de nuevo.
+              </p>
+            )}
             <button
               onClick={handleSubmit}
               className="co-btn-submit"

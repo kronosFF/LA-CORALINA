@@ -13,7 +13,20 @@ import {
   formatDateTime,
   getOrderDate,
 } from "../../hooks/formatTime";
+import { changeCreditType } from "../../utils/changeCreditType";
+import { compressImage } from "../../utils/imageCompress";
+import { reportError } from "../../utils/errorReporter";
 import "./OrderCard.css";
+
+// Misma normalización que usa el contexto para comparar productos
+const normalizeItem = (i) => ({
+  id: i.id,
+  name: i.name,
+  price: Number(i.price) || 0,
+  qty: Number(i.qty) || 0,
+  isFree: i.isFree || false,
+  isSpecialPrice: i.isSpecialPrice || false,
+});
 
 export default function OrderCard({ order }) {
   const {
@@ -50,6 +63,7 @@ export default function OrderCard({ order }) {
   const [editReason, setEditReason] = useState("");
   const [editTotalPaid, setEditTotalPaid] = useState("");
   const [editPaymentMethod, setEditPaymentMethod] = useState("");
+  const [editCreditType, setEditCreditType] = useState("");
   const [productSearch, setProductSearch] = useState("");
   const [productResults, setProductResults] = useState([]);
   const [auditsList, setAuditsList] = useState([]);
@@ -61,6 +75,11 @@ export default function OrderCard({ order }) {
   const isGerencia = user?.role === "gerencia";
   const isPlanta = user?.role === "planta";
   const canEdit = isGerencia || isPlanta;
+
+  // Solo gerencia puede cambiar el tipo de crédito de un pedido que ya lo tiene
+  const canChangeCredit =
+    isGerencia &&
+    (order.creditType === "vendedor" || order.creditType === "empresa");
 
   const getCurrentTimestamp = () => {
     const status = order.status;
@@ -94,6 +113,7 @@ export default function OrderCard({ order }) {
       setEditReason("");
       setEditTotalPaid(String(order.totalPaid || 0));
       setEditPaymentMethod(order.paymentMethod || "");
+      setEditCreditType(order.creditType || "");
 
       // Traer los precios especiales actuales del cliente
       const loadClientPrices = async () => {
@@ -209,6 +229,22 @@ export default function OrderCard({ order }) {
     setProductResults(results);
   };
 
+  // ¿Cambió el tipo de crédito en el formulario?
+  const creditChanged =
+    canChangeCredit && !!editCreditType && editCreditType !== order.creditType;
+
+  // ¿Cambió algo MÁS aparte del tipo de crédito?
+  const hasOtherChanges = () => {
+    const oldItems = JSON.stringify((order.items || []).map(normalizeItem));
+    const newItems = JSON.stringify(editItems.map(normalizeItem));
+    return (
+      oldItems !== newItems ||
+      editSellerId !== (order.sellerId || "") ||
+      (editPaymentMethod || "") !== (order.paymentMethod || "") ||
+      Number(editTotalPaid) !== (order.totalPaid || 0)
+    );
+  };
+
   const handleSaveEdit = async () => {
     if (actionLock.current) return;
     if (!editReason.trim()) {
@@ -220,24 +256,56 @@ export default function OrderCard({ order }) {
     setBusy(true);
 
     try {
-      const selectedSeller = users.find((s) => s.id === editSellerId);
+      let ok = true;
 
-      const ok = await updateOrderWithAudit({
-        orderId: order.id,
-        user,
-        reason: editReason,
-        newItems: editItems,
-        newSellerId: editSellerId !== order.sellerId ? editSellerId : null,
-        newSellerName: selectedSeller?.name,
-        newPaymentMethod:
-          editPaymentMethod !== order.paymentMethod ? editPaymentMethod : null,
-        newTotalPaid:
-          Number(editTotalPaid) !== (order.totalPaid || 0)
-            ? Number(editTotalPaid)
-            : undefined,
-        productCtx: productContext,
-        returnStockFromOrder: productContext.returnStockFromOrder,
-      });
+      // 1) Cambios generales (productos, vendedor, método de pago, total pagado)
+      //    Si SOLO cambió el tipo de crédito, se salta este paso.
+      if (!creditChanged || hasOtherChanges()) {
+        const selectedSeller = users.find((s) => s.id === editSellerId);
+
+        ok = await updateOrderWithAudit({
+          orderId: order.id,
+          user,
+          reason: editReason,
+          newItems: editItems,
+          newSellerId: editSellerId !== order.sellerId ? editSellerId : null,
+          newSellerName: selectedSeller?.name,
+          newPaymentMethod:
+            editPaymentMethod !== order.paymentMethod
+              ? editPaymentMethod
+              : null,
+          newTotalPaid:
+            Number(editTotalPaid) !== (order.totalPaid || 0)
+              ? Number(editTotalPaid)
+              : undefined,
+          productCtx: productContext,
+          returnStockFromOrder: productContext.returnStockFromOrder,
+        });
+      }
+
+      // 2) Cambio del tipo de crédito (pedido + cartera + auditoría)
+      if (ok && creditChanged) {
+        const result = await changeCreditType({
+          order,
+          newType: editCreditType,
+          reason: editReason,
+          user,
+        });
+
+        if (!result.ok) {
+          addToast(`❌ ${result.error}`, "error");
+          ok = false;
+        } else {
+          addToast(
+            `✅ Tipo de crédito cambiado a ${editCreditType === "empresa"
+              ? "Crédito empresa"
+              : "Crédito vendedor"
+            }`,
+            "success",
+          );
+          if (result.warning) addToast(result.warning, "info", 9000);
+        }
+      }
 
       if (ok) {
         setShowEditModal(false);
@@ -307,16 +375,16 @@ export default function OrderCard({ order }) {
     }
   };
 
-  const handlePaymentProofUpload = (e) => {
+  const handlePaymentProofUpload = async (e) => {
     const file = e.target.files[0];
-    if (file) {
-      setPaymentProofName(file.name);
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setPaymentProof(reader.result);
-        setPaymentProofPreview(reader.result);
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    setPaymentProofName(file.name);
+    try {
+      const compressed = await compressImage(file);
+      setPaymentProof(compressed);
+      setPaymentProofPreview(compressed);
+    } catch (error) {
+      reportError({ code: "ERR-IMG-001", message: "No se pudo procesar la imagen", process: "Comprobante de pago", error });
     }
   };
 
@@ -1125,6 +1193,35 @@ export default function OrderCard({ order }) {
                 <option value="credito_vendedor">Crédito vendedor</option>
               </select>
             </div>
+
+            {/* NUEVO: tipo de crédito (solo gerencia, solo pedidos con crédito) */}
+            {canChangeCredit && (
+              <div className="form-group">
+                <label className="form-label">Tipo de crédito</label>
+                <select
+                  value={editCreditType}
+                  onChange={(e) => setEditCreditType(e.target.value)}
+                  className="form-input"
+                  disabled={busy}
+                >
+                  <option value="vendedor">👤 Crédito vendedor</option>
+                  <option value="empresa">🏢 Crédito empresa</option>
+                </select>
+                {creditChanged && (
+                  <div
+                    className="debt-info order-edit-warning"
+                    style={{ marginTop: "8px", marginBottom: 0 }}
+                  >
+                    ⚠️ Cambiará de{" "}
+                    <strong>
+                      {order.creditType === "empresa" ? "empresa" : "vendedor"}
+                    </strong>{" "}
+                    a <strong>{editCreditType}</strong>. También se actualiza
+                    Cartera y queda en la auditoría.
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="form-group">
               <label className="form-label">Total pagado</label>

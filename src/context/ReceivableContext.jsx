@@ -1,35 +1,39 @@
-import React, { createContext, useState, useEffect, useMemo } from "react";
+import React, {
+  createContext,
+  useState,
+  useEffect,
+  useMemo,
+  useRef,
+} from "react";
 import {
   collection,
-  addDoc,
   updateDoc,
   doc,
   query,
   orderBy,
   onSnapshot,
-  getDocs,
   where,
   limit,
   arrayUnion,
-  increment,
 } from "firebase/firestore";
 import { db } from "../config/firebase";
+import { useToast } from "./ToastContext";
+import { reportError } from "../utils/errorReporter";
+import { applyPayment, PaymentError } from "../utils/paymentService";
 
 export const ReceivableContext = createContext();
 
-// Días por defecto para vencimiento
-const DEFAULT_DUE_DAYS = 30;
+const RECENT_LIMIT = 200;
 
-// Utilidad fecha YYYY-MM-DD
-const getDateKey = (dateObj = new Date()) => {
-  const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+const toMillis = (value) => {
+  if (!value) return 0;
+  if (value.toDate) return value.toDate().getTime();
+  const t = new Date(value).getTime();
+  return isNaN(t) ? 0 : t;
 };
 
-// Calcular días entre dos fechas
+const toDate = (value) => (value?.toDate ? value.toDate() : new Date(value));
+
 const daysBetween = (date1, date2) => {
   const d1 = date1 instanceof Date ? date1 : new Date(date1);
   const d2 = date2 instanceof Date ? date2 : new Date(date2);
@@ -37,100 +41,82 @@ const daysBetween = (date1, date2) => {
 };
 
 export function ReceivableProvider({ children }) {
-  const [receivables, setReceivables] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const { addToast } = useToast();
+
+  const [recent, setRecent] = useState([]);
+  const [pending, setPending] = useState([]);
+  const [loadingRecent, setLoadingRecent] = useState(true);
+  const [loadingPending, setLoadingPending] = useState(true);
+
+  const inflight = useRef(new Set());
 
   // ==========================================
-  // Suscripción a receivables
-  // Límite 200 para no gastar lecturas
+  // Dos suscripciones:
+  //  - las 200 más recientes (incluye pagadas, para el historial)
+  //  - TODAS las que tienen saldo pendiente (para que la cartera nunca
+  //    pierda una deuda antigua)
   // ==========================================
   useEffect(() => {
     const q = query(
       collection(db, "receivables"),
       orderBy("createdAt", "desc"),
-      limit(200),
+      limit(RECENT_LIMIT),
     );
-
     const unsub = onSnapshot(
       q,
       (snap) => {
         const list = [];
         snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
-        setReceivables(list);
-        setLoading(false);
+        setRecent(list);
+        setLoadingRecent(false);
       },
       (err) => {
-        console.warn("Error suscribiendo receivables:", err);
-        setLoading(false);
+        reportError({
+          code: "ERR-REC-010",
+          message: "No se pudo cargar la cartera reciente",
+          error: err,
+        });
+        setLoadingRecent(false);
       },
     );
-
     return () => unsub();
   }, []);
 
-  // ==========================================
-  // Crear receivable automáticamente al crear pedido a crédito
-  // ==========================================
-  const createReceivable = async (order, seller, origin = "vendedor") => {
-    const total = order.total || 0;
-    const paid = order.totalPaid || 0;
-    const balance = total - paid;
+  useEffect(() => {
+    const q = query(collection(db, "receivables"), where("balance", ">", 0));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = [];
+        snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
+        setPending(list);
+        setLoadingPending(false);
+      },
+      (err) => {
+        reportError({
+          code: "ERR-REC-011",
+          message: "No se pudo cargar la cartera pendiente",
+          error: err,
+        });
+        setLoadingPending(false);
+      },
+    );
+    return () => unsub();
+  }, []);
 
-    if (balance <= 0) return null;
+  const receivables = useMemo(() => {
+    const map = new Map();
+    [...recent, ...pending].forEach((r) => map.set(r.id, r));
+    return Array.from(map.values())
+      .filter((r) => r.status !== "cancelado")
+      .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+  }, [recent, pending]);
 
-    const now = new Date();
-    const dueDate = new Date(now);
-    dueDate.setDate(dueDate.getDate() + DEFAULT_DUE_DAYS);
-
-    const data = {
-      // Cliente
-      clientId: order.clientId || order.clientData?.id || null,
-      clientName: order.clientData?.name || order.client || "—",
-      clientPhone: order.clientData?.phone || "",
-
-      // Vendedor
-      sellerId: seller?.id || order.sellerId || null,
-      sellerName: seller?.name || order.sellerName || "—",
-
-      // Origen del crédito
-      origin: origin, // "vendedor" | "gerencia"
-
-      // Referencia al pedido
-      orderId: order.id || null,
-      orderNumericId: order.numericId || null,
-      orderDate: order.createdAt?.toDate
-        ? getDateKey(order.createdAt.toDate())
-        : getDateKey(order.createdAt || now),
-
-      // Montos
-      totalOriginal: total,
-      totalPaid: paid,
-      balance: balance,
-
-      // Estado
-      status: "pendiente", // pendiente | pagado | vencido
-      dueDate: dueDate,
-      dueDateKey: getDateKey(dueDate),
-
-      // Historial de pagos
-      paymentHistory: [],
-
-      // Metadata
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    try {
-      const ref = await addDoc(collection(db, "receivables"), data);
-      return { id: ref.id, ...data };
-    } catch (error) {
-      console.error("Error al crear receivable:", error);
-      return null;
-    }
-  };
+  const loading = loadingRecent || loadingPending;
 
   // ==========================================
-  // Registrar abono a un receivable
+  // Registrar abono a una cuenta por cobrar
+  // Actualiza TAMBIÉN el pedido y el historial de pagos (transacción)
   // ==========================================
   const registerPaymentOnReceivable = async (
     receivableId,
@@ -138,56 +124,88 @@ export function ReceivableProvider({ children }) {
     method,
     user,
     notes = "",
+    proof = null,
   ) => {
-    if (!amount || amount <= 0) {
-      alert("❌ Monto inválido");
+    const value = Number(amount);
+    if (!value || value <= 0) {
+      addToast("Monto inválido", "error");
       return false;
     }
 
     const rec = receivables.find((r) => r.id === receivableId);
     if (!rec) {
-      alert("❌ Cuenta por cobrar no encontrada");
+      addToast("Cuenta por cobrar no encontrada", "error");
       return false;
     }
 
-    if (amount > rec.balance) {
-      alert(
-        `❌ El abono supera el saldo pendiente ($${rec.balance.toLocaleString()})`,
+    if (value > (rec.balance || 0)) {
+      addToast(
+        `El abono supera el saldo pendiente ($${(rec.balance || 0).toLocaleString()})`,
+        "error",
       );
       return false;
     }
 
-    const newPaid = (rec.totalPaid || 0) + amount;
-    const newBalance = (rec.totalOriginal || 0) - newPaid;
-
-    const paymentEntry = {
-      amount: Number(amount),
-      method: method || "efectivo",
-      receivedBy: user?.name || "—",
-      receivedById: user?.id || null,
-      notes: notes || "",
-      date: new Date(),
-    };
+    if (inflight.current.has(receivableId)) {
+      addToast("Ya se está registrando un abono. Espera unos segundos.", "error");
+      return false;
+    }
+    inflight.current.add(receivableId);
 
     try {
-      const ref = doc(db, "receivables", receivableId);
-      await updateDoc(ref, {
+      if (rec.orderId) {
+        await applyPayment({
+          orderId: rec.orderId,
+          amount: value,
+          method: method || "efectivo",
+          proof,
+          comment: notes,
+          user,
+          receivableId,
+        });
+        return true;
+      }
+
+      // Cuenta antigua sin pedido ligado: solo se actualiza la cuenta
+      const newPaid = (rec.totalPaid || 0) + value;
+      const newBalance = Math.max(0, (rec.totalOriginal || 0) - newPaid);
+      await updateDoc(doc(db, "receivables", receivableId), {
         totalPaid: newPaid,
         balance: newBalance,
         status: newBalance <= 0 ? "pagado" : "pendiente",
-        paymentHistory: arrayUnion(paymentEntry),
+        paymentHistory: arrayUnion({
+          amount: value,
+          method: method || "efectivo",
+          receivedBy: user?.name || "—",
+          receivedById: user?.id || null,
+          notes: notes || "",
+          date: new Date(),
+        }),
         updatedAt: new Date(),
       });
       return true;
     } catch (error) {
-      console.error("Error al abonar:", error);
-      alert("❌ Error al registrar el abono");
+      if (error instanceof PaymentError) {
+        reportError({ code: error.code, message: error.message });
+      } else {
+        reportError({
+          code: "ERR-REC-004",
+          message: "Error al registrar el abono",
+          process: "Abonar a cartera",
+          error,
+          extra: { receivableId, amount: value },
+        });
+      }
       return false;
+    } finally {
+      setTimeout(() => inflight.current.delete(receivableId), 1500);
     }
   };
 
   // ==========================================
-  // Aplicar pago FIFO al cliente (pedido más antiguo primero)
+  // Abono FIFO: al pedido más antiguo primero.
+  // Cada pedido se paga en su propia transacción.
+  // Devuelve la lista de pedidos abonados o false si no se pudo abonar nada.
   // ==========================================
   const applyFifoPayment = async (
     clientId,
@@ -196,71 +214,76 @@ export function ReceivableProvider({ children }) {
     user,
     notes = "",
   ) => {
-    if (!amount || amount <= 0) {
-      alert("❌ Monto inválido");
+    const value = Number(amount);
+    if (!value || value <= 0) {
+      addToast("Monto inválido", "error");
       return false;
     }
 
-    // Cuentas pendientes del cliente ordenadas por fecha (más antiguas primero)
+    const lockKey = `fifo:${clientId}`;
+    if (inflight.current.has(lockKey)) {
+      addToast("Ya se está registrando un abono. Espera unos segundos.", "error");
+      return false;
+    }
+
     const clientReceivables = receivables
-      .filter((r) => r.clientId === clientId && r.balance > 0)
-      .sort((a, b) => {
-        const da = a.createdAt?.toDate
-          ? a.createdAt.toDate()
-          : new Date(a.createdAt);
-        const db_ = b.createdAt?.toDate
-          ? b.createdAt.toDate()
-          : new Date(b.createdAt);
-        return da - db_;
-      });
+      .filter((r) => r.clientId === clientId && (r.balance || 0) > 0)
+      .sort((a, b) => toMillis(a.createdAt) - toMillis(b.createdAt));
 
     if (clientReceivables.length === 0) {
-      alert("❌ Este cliente no tiene cuentas pendientes");
+      addToast("Este cliente no tiene cuentas pendientes", "error");
       return false;
     }
 
-    let remaining = amount;
+    inflight.current.add(lockKey);
+
+    let remaining = value;
     const applied = [];
 
-    for (const rec of clientReceivables) {
-      if (remaining <= 0) break;
+    try {
+      for (const rec of clientReceivables) {
+        if (remaining <= 0) break;
+        const toApply = Math.min(remaining, rec.balance || 0);
+        if (toApply <= 0) continue;
 
-      const toApply = Math.min(remaining, rec.balance);
-      const newPaid = (rec.totalPaid || 0) + toApply;
-      const newBalance = rec.totalOriginal - newPaid;
+        if (!rec.orderId) continue;
 
-      const paymentEntry = {
-        amount: toApply,
-        method: method || "efectivo",
-        receivedBy: user?.name || "—",
-        receivedById: user?.id || null,
-        notes: notes ? `${notes} (FIFO)` : "Abono FIFO",
-        date: new Date(),
-      };
-
-      try {
-        const ref = doc(db, "receivables", rec.id);
-        await updateDoc(ref, {
-          totalPaid: newPaid,
-          balance: newBalance,
-          status: newBalance <= 0 ? "pagado" : "pendiente",
-          paymentHistory: arrayUnion(paymentEntry),
-          updatedAt: new Date(),
+        await applyPayment({
+          orderId: rec.orderId,
+          amount: toApply,
+          method: method || "efectivo",
+          comment: notes ? `${notes} (FIFO)` : "Abono FIFO",
+          user,
+          receivableId: rec.id,
         });
+
         applied.push({ orderNumericId: rec.orderNumericId, amount: toApply });
         remaining -= toApply;
-      } catch (error) {
-        console.error("Error al aplicar pago:", error);
       }
+    } catch (error) {
+      if (error instanceof PaymentError) {
+        reportError({ code: error.code, message: error.message });
+      } else {
+        reportError({
+          code: "ERR-REC-005",
+          message: `Error al aplicar el abono FIFO. Se alcanzaron a aplicar $${(value - remaining).toLocaleString()}.`,
+          process: "Abono FIFO",
+          error,
+          extra: { clientId, amount: value },
+        });
+      }
+    } finally {
+      setTimeout(() => inflight.current.delete(lockKey), 1500);
     }
 
-    if (remaining > 0) {
-      alert(
-        `⚠️ Se aplicaron $${(amount - remaining).toLocaleString()}. Sobraron $${remaining.toLocaleString()} que no se pudieron aplicar.`,
+    if (applied.length > 0 && remaining > 0) {
+      addToast(
+        `⚠️ Se aplicaron $${(value - remaining).toLocaleString()}. Sobraron $${remaining.toLocaleString()} que no se pudieron aplicar.`,
+        "warning",
       );
     }
 
-    return applied;
+    return applied.length > 0 ? applied : false;
   };
 
   // ==========================================
@@ -286,41 +309,23 @@ export function ReceivableProvider({ children }) {
       0,
     );
 
-    // Vencidos
     const today = new Date();
     const overdue = clientReceivables.filter((r) => {
-      if (r.balance <= 0) return false;
-      const due = r.dueDate?.toDate ? r.dueDate.toDate() : new Date(r.dueDate);
-      return due < today;
+      if ((r.balance || 0) <= 0) return false;
+      return toDate(r.dueDate) < today;
     });
 
     const overdueAmount = overdue.reduce((a, r) => a + (r.balance || 0), 0);
 
-    // Días de la deuda más antigua pendiente
     const oldestPending = clientReceivables
-      .filter((r) => r.balance > 0)
-      .sort((a, b) => {
-        const da = a.createdAt?.toDate
-          ? a.createdAt.toDate()
-          : new Date(a.createdAt);
-        const db_ = b.createdAt?.toDate
-          ? b.createdAt.toDate()
-          : new Date(b.createdAt);
-        return da - db_;
-      })[0];
+      .filter((r) => (r.balance || 0) > 0)
+      .sort((a, b) => toMillis(a.createdAt) - toMillis(b.createdAt))[0];
 
     const oldestDays = oldestPending
-      ? daysBetween(
-          oldestPending.createdAt?.toDate
-            ? oldestPending.createdAt.toDate()
-            : new Date(oldestPending.createdAt),
-          today,
-        )
+      ? daysBetween(toDate(oldestPending.createdAt), today)
       : 0;
 
-    // Vendedores involucrados
     const sellers = [...new Set(clientReceivables.map((r) => r.sellerName))];
-
     const first = clientReceivables[0];
 
     return {
@@ -335,14 +340,14 @@ export function ReceivableProvider({ children }) {
       oldestDays,
       sellers,
       receivables: clientReceivables,
-      hasNovelty: overdue.length > 0, // vencido = tiene novedad
+      hasNovelty: overdue.length > 0,
     };
   };
 
   const getAllClientsWithBalance = () => {
     const clientMap = {};
     receivables.forEach((r) => {
-      if (r.balance <= 0) return;
+      if ((r.balance || 0) <= 0) return;
       if (!clientMap[r.clientId]) clientMap[r.clientId] = true;
     });
 
@@ -358,17 +363,16 @@ export function ReceivableProvider({ children }) {
   };
 
   const getReceivablesBySeller = (sellerId) => {
-    return receivables.filter((r) => r.sellerId === sellerId && r.balance > 0);
+    return receivables.filter(
+      (r) => r.sellerId === sellerId && (r.balance || 0) > 0,
+    );
   };
 
   const getTotals = () => {
-    const pending = receivables.filter((r) => r.balance > 0);
+    const pendingList = receivables.filter((r) => (r.balance || 0) > 0);
     const today = new Date();
 
-    const overdue = pending.filter((r) => {
-      const due = r.dueDate?.toDate ? r.dueDate.toDate() : new Date(r.dueDate);
-      return due < today;
-    });
+    const overdue = pendingList.filter((r) => toDate(r.dueDate) < today);
 
     return {
       totalOriginal: receivables.reduce(
@@ -376,24 +380,19 @@ export function ReceivableProvider({ children }) {
         0,
       ),
       totalPaid: receivables.reduce((a, r) => a + (r.totalPaid || 0), 0),
-      totalBalance: pending.reduce((a, r) => a + (r.balance || 0), 0),
+      totalBalance: pendingList.reduce((a, r) => a + (r.balance || 0), 0),
       overdueCount: overdue.length,
       overdueAmount: overdue.reduce((a, r) => a + (r.balance || 0), 0),
-      pendingCount: pending.length,
+      pendingCount: pendingList.length,
     };
   };
 
-  // ==========================================
-  // Sincronizar con pedidos (recalcular estado vencido)
-  // ==========================================
   const getStatusInfo = (receivable) => {
-    if (receivable.balance <= 0)
+    if ((receivable.balance || 0) <= 0)
       return { label: "Pagado", color: "#16a34a", bg: "#dcfce7" };
 
     const today = new Date();
-    const due = receivable.dueDate?.toDate
-      ? receivable.dueDate.toDate()
-      : new Date(receivable.dueDate);
+    const due = toDate(receivable.dueDate);
     const daysToDue = daysBetween(today, due);
 
     if (daysToDue < 0)
@@ -422,7 +421,6 @@ export function ReceivableProvider({ children }) {
       value={{
         receivables,
         loading,
-        createReceivable,
         registerPaymentOnReceivable,
         applyFifoPayment,
         getClientSummary,

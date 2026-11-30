@@ -12,6 +12,8 @@ import { EmptyBottleProvider } from "./context/EmptyBottleContext";
 import { AssignmentProvider } from "./context/AssignmentContext";
 import { CashClosingProvider } from "./context/CashClosingContext";
 import { ReceivableProvider } from "./context/ReceivableContext";
+import ErrorBoundary from "./components/ErrorBoundary";
+import { installGlobalErrorHandlers } from "./utils/errorReporter";
 
 const migrateExistingOrders = () => {
   const savedOrders = localStorage.getItem("orders");
@@ -43,26 +45,30 @@ const migrateExistingOrders = () => {
 
 migrateExistingOrders();
 
+installGlobalErrorHandlers();
+
 ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>
-    <ToastProvider>
-      <AuthProvider>
-        <ProductProvider>
-          <ClientProvider>
-            <OrderProvider>
-              <EmptyBottleProvider>
-                <AssignmentProvider>
-                  <CashClosingProvider>
-                    <ReceivableProvider>
-                      <App />
-                    </ReceivableProvider>
-                  </CashClosingProvider>
-                </AssignmentProvider>
-              </EmptyBottleProvider>
-            </OrderProvider>
-          </ClientProvider>
-        </ProductProvider>
-      </AuthProvider>
-    </ToastProvider>
+    <ErrorBoundary>
+      <ToastProvider>
+        <AuthProvider>
+          <ProductProvider>
+            <ClientProvider>
+              <OrderProvider>
+                <EmptyBottleProvider>
+                  <AssignmentProvider>
+                    <CashClosingProvider>
+                      <ReceivableProvider>
+                        <App />
+                      </ReceivableProvider>
+                    </CashClosingProvider>
+                  </AssignmentProvider>
+                </EmptyBottleProvider>
+              </OrderProvider>
+            </ClientProvider>
+          </ProductProvider>
+        </AuthProvider>
+      </ToastProvider>
+    </ErrorBoundary>
   </React.StrictMode>,
 );

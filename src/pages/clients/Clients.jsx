@@ -8,6 +8,7 @@ import { useToast } from "../../context/ToastContext";
 import { useDebounce } from "../../hooks/useDebounce";
 import Icons from "../../components/icons/Icons";
 import EmptyState from "../../components/EmptyState/EmptyState";
+import { useSearchParams } from "react-router-dom";
 import "./clients.css";
 
 export default function Clients() {
@@ -44,7 +45,8 @@ export default function Clients() {
   const [selectedPhotoName, setSelectedPhotoName] = useState("");
   const fileInputRef = useRef(null);
 
-  const [searchTerm, setSearchTerm] = useState("");
+  const [searchParams] = useSearchParams();
+  const [searchTerm, setSearchTerm] = useState(searchParams.get("buscar") || "");
   const debouncedSearch = useDebounce(searchTerm, 350);
   const [results, setResults] = useState([]);
   const [searching, setSearching] = useState(false);
@@ -103,16 +105,16 @@ export default function Clients() {
     setForm({ ...form, [e.target.name]: e.target.value });
   };
 
-  const handlePhotoUpload = (e) => {
+  const handlePhotoUpload = async (e) => {
     const file = e.target.files[0];
-    if (file) {
-      setSelectedPhotoName(file.name);
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setSelectedPhoto(reader.result);
-        setForm({ ...form, photo: reader.result });
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    setSelectedPhotoName(file.name);
+    try {
+      const compressed = await compressImage(file);
+      setSelectedPhoto(compressed);
+      setForm((f) => ({ ...f, photo: compressed }));
+    } catch (error) {
+      reportError({ code: "ERR-IMG-001", message: "No se pudo procesar la imagen", process: "Foto de usuario", error });
     }
   };
 
@@ -355,6 +357,7 @@ export default function Clients() {
       clientPayMethod,
       null,
       "Abono rápido desde módulo clientes",
+      user,
     );
     if (success) {
       addToast(
@@ -371,7 +374,7 @@ export default function Clients() {
     if (exporting) return;
     setExporting(true);
     try {
-      const allClients = await searchClients(""); 
+      const allClients = await searchClients("");
       const clientsToExport = allClients.length > 0 ? allClients : results;
 
       if (clientsToExport.length === 0) {

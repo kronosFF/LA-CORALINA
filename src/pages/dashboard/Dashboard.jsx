@@ -7,7 +7,7 @@ import { CashClosingContext } from "../../context/CashClosingContext";
 import { ReceivableContext } from "../../context/ReceivableContext";
 import { useToast } from "../../context/ToastContext";
 import { useNavigate, Link } from "react-router-dom";
-import { collection, getDocs } from "firebase/firestore";
+import { collection, getDocs, query, where } from "firebase/firestore";
 import { db } from "../../config/firebase";
 import Icons from "../../components/icons/Icons";
 import EmptyState from "../../components/EmptyState/EmptyState";
@@ -114,7 +114,9 @@ export default function Dashboard() {
     const loadInactiveClients = async () => {
       setLoadingClients(true);
       try {
-        const snap = await getDocs(collection(db, "clients"));
+        const snap = await getDocs(
+          query(collection(db, "clients"), where("alertDays", ">", 0)),
+        );
         const list = [];
         const today = new Date();
 

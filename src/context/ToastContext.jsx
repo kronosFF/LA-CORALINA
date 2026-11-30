@@ -1,4 +1,11 @@
-import { createContext, useState, useContext, useCallback } from "react";
+import {
+  createContext,
+  useState,
+  useContext,
+  useCallback,
+  useEffect,
+} from "react";
+import { registerToast } from "../utils/errorReporter";
 
 const ToastContext = createContext();
 
@@ -7,27 +14,37 @@ export const useToast = () => useContext(ToastContext);
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
 
+  const removeToast = useCallback((id) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
   const addToast = useCallback((message, type = "success", duration) => {
     const id = Date.now() + Math.random();
-    const finalDuration =
-      duration || (type === "error" ? 8000 : type === "info" ? 5000 : 4000);
 
     setToasts((prev) => [...prev, { id, message, type }]);
 
+    // Los errores NO se cierran solos: se quedan hasta que el usuario los cierre.
+    if (type === "error") return;
+
+    const finalDuration = duration || (type === "info" ? 5000 : 4000);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, finalDuration);
   }, []);
 
-  const removeToast = useCallback((id) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
-
-  const copyReport = useCallback((toast) => {
-    navigator.clipboard?.writeText(toast.message).then(() => {
-      addToast("📋 Reporte copiado al portapapeles", "success", 2000);
-    });
+  // El reporte central de errores usa este mismo toast
+  useEffect(() => {
+    registerToast(addToast);
   }, [addToast]);
+
+  const copyReport = useCallback(
+    (toast) => {
+      navigator.clipboard?.writeText(toast.message).then(() => {
+        addToast("📋 Reporte copiado al portapapeles", "success", 2000);
+      });
+    },
+    [addToast],
+  );
 
   return (
     <ToastContext.Provider value={{ addToast, removeToast }}>

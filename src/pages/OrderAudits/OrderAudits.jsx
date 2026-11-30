@@ -108,14 +108,6 @@ export default function OrderAudits() {
   const [search, setSearch] = useState("");
   const [expandedId, setExpandedId] = useState(null);
 
-  if (user?.role !== "gerencia") {
-    return (
-      <div style={{ padding: "20px", textAlign: "center" }}>
-        <p>No tienes acceso a esta sección</p>
-      </div>
-    );
-  }
-
   const uniqueUsers = useMemo(() => {
     const map = new Map();
     audits.forEach((a) => {
@@ -163,6 +155,14 @@ export default function OrderAudits() {
     const d = ts?.toDate ? ts.toDate() : new Date(ts);
     return d.toLocaleString();
   };
+
+  if (user?.role !== "gerencia") {
+    return (
+      <div style={{ padding: "20px", textAlign: "center" }}>
+        <p>No tienes acceso a esta sección</p>
+      </div>
+    );
+  }
 
   return (
     <div className="audits-page">

@@ -17,6 +17,14 @@ import { useToast } from "./ToastContext";
 
 export const ProductContext = createContext();
 
+const getTodayKey = (dateObj = new Date()) => {
+  const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+};
+
 export function ProductProvider({ children }) {
   const { addToast } = useToast();
 
@@ -26,6 +34,10 @@ export function ProductProvider({ children }) {
   const movementTypes = {
     ENTRADA_PRODUCCION: { label: "🏭 Entrada por producción", type: "entrada" },
     ENTRADA_COMPRA: { label: "📦 Entrada por compra", type: "entrada" },
+    ENTRADA_AJUSTE: {
+      label: "🔧 Entrada por ajuste (conteo físico)",
+      type: "entrada",
+    },
     ENTRADA_DEVOLUCION: {
       label: "🔄 Devolución (cancelación)",
       type: "entrada",
@@ -44,26 +56,9 @@ export function ProductProvider({ children }) {
     const q = query(collection(db, "products"), orderBy("name"));
     const unsubscribe = onSnapshot(q, (querySnapshot) => {
       const productsList = [];
-      querySnapshot.forEach((doc) => {
-        productsList.push({ id: doc.id, ...doc.data() });
+      querySnapshot.forEach((d) => {
+        productsList.push({ id: d.id, ...d.data() });
       });
-
-      if (productsList.length === 0) {
-        const initialProducts = [
-          { name: "Botellón 20L", price: 8000, stock: 50, image: null },
-          { name: "Paca x20", price: 12000, stock: 30, image: null },
-          { name: "Botella 1L", price: 2000, stock: 100, image: null },
-          { name: "Galón 5L", price: 4000, stock: 40, image: null },
-        ];
-
-        const addInitialProducts = async () => {
-          for (const product of initialProducts) {
-            await addDoc(collection(db, "products"), product);
-          }
-        };
-        addInitialProducts();
-      }
-
       setProducts(productsList);
       setLoading(false);
     });
@@ -126,8 +121,6 @@ export function ProductProvider({ children }) {
     }
   };
 
-  // La confirmación ahora la pide la interfaz (modal en Products.jsx)
-  // antes de llamar a esta función.
   const deleteProduct = async (id) => {
     try {
       await deleteDoc(doc(db, "products", id));
@@ -140,39 +133,54 @@ export function ProductProvider({ children }) {
     }
   };
 
+  // ==========================================
+  // AGREGAR STOCK (transacción: usa el stock REAL de Firestore)
+  // ==========================================
   const addStock = async (productId, quantity, movementType, comment, user) => {
-    const product = products.find((p) => p.id === productId);
-    if (!product) return false;
+    const qty = Number(quantity);
+    if (!productId || !qty || qty <= 0) {
+      addToast("❌ Cantidad inválida", "error");
+      return false;
+    }
+
+    const productRef = doc(db, "products", productId);
+    const movementRef = doc(collection(db, "stockMovements"));
 
     try {
-      const productRef = doc(db, "products", productId);
-      await updateDoc(productRef, {
-        stock: (product.stock || 0) + Number(quantity),
+      const productName = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(productRef);
+        if (!snap.exists()) throw new Error("Producto no encontrado");
+
+        const data = snap.data();
+        const current = Number(data.stock) || 0;
+
+        tx.update(productRef, { stock: current + qty });
+        tx.set(movementRef, {
+          productId,
+          productName: data.name,
+          type: "entrada",
+          movementType: movementType || "ENTRADA_PRODUCCION",
+          quantity: qty,
+          comment: comment || "",
+          userName: user?.name || null,
+          date: new Date(),
+        });
+
+        return data.name;
       });
 
-      await addDoc(collection(db, "stockMovements"), {
-        productId,
-        productName: product.name,
-        type: "entrada",
-        movementType: movementType,
-        quantity: Number(quantity),
-        comment: comment,
-        userName: user?.name,
-        date: new Date(),
-      });
-
-      addToast(
-        `✅ Se agregaron ${quantity} unidades a ${product.name}`,
-        "success",
-      );
+      addToast(`✅ Se agregaron ${qty} unidades a ${productName}`, "success");
       return true;
     } catch (error) {
       console.error("Error al agregar stock:", error);
-      addToast("❌ Error al agregar stock", "error");
+      addToast(`❌ ${error.message || "Error al agregar stock"}`, "error");
       return false;
     }
   };
 
+  // ==========================================
+  // QUITAR STOCK (transacción: valida contra el stock REAL)
+  // ==========================================
   const reduceStock = async (
     productId,
     quantity,
@@ -180,105 +188,161 @@ export function ProductProvider({ children }) {
     comment,
     user,
   ) => {
-    const product = products.find((p) => p.id === productId);
-    if (!product) {
-      console.error("Producto no encontrado:", productId);
+    const qty = Number(quantity);
+    if (!productId || !qty || qty <= 0) {
+      addToast("❌ Cantidad inválida", "error");
       return false;
     }
 
-    if (product.stock < quantity) {
-      addToast(
-        `❌ Stock insuficiente para ${product.name}. Disponible: ${product.stock}`,
-        "error",
-      );
-      return false;
-    }
+    const productRef = doc(db, "products", productId);
+    const movementRef = doc(collection(db, "stockMovements"));
 
     try {
-      const productRef = doc(db, "products", productId);
-      await updateDoc(productRef, { stock: product.stock - Number(quantity) });
+      const productName = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(productRef);
+        if (!snap.exists()) throw new Error("Producto no encontrado");
 
-      const finalMovementType = movementType || "SALIDA_AJUSTE";
+        const data = snap.data();
+        const current = Number(data.stock) || 0;
 
-      await addDoc(collection(db, "stockMovements"), {
-        productId,
-        productName: product.name,
-        type: "salida",
-        movementType: finalMovementType,
-        quantity: Number(quantity),
-        comment: comment,
-        userName: user?.name,
-        date: new Date(),
+        if (current < qty) {
+          throw new Error(
+            `Stock insuficiente para ${data.name}. Disponible: ${current}`,
+          );
+        }
+
+        tx.update(productRef, { stock: current - qty });
+        tx.set(movementRef, {
+          productId,
+          productName: data.name,
+          type: "salida",
+          movementType: movementType || "SALIDA_AJUSTE",
+          quantity: qty,
+          comment: comment || "",
+          userName: user?.name || null,
+          date: new Date(),
+        });
+
+        return data.name;
       });
 
-      addToast(
-        `✅ Se quitaron ${quantity} unidades de ${product.name}`,
-        "success",
-      );
+      addToast(`✅ Se quitaron ${qty} unidades de ${productName}`, "success");
       return true;
     } catch (error) {
       console.error("Error al quitar stock:", error);
-      addToast("❌ Error al quitar stock", "error");
+      addToast(`❌ ${error.message || "Error al quitar stock"}`, "error");
       return false;
     }
   };
 
+  // ==========================================
+  // ASIGNACIÓN AL TABLERO
+  // - Verifica ANTES que el vendedor pueda recibir productos hoy
+  // - Descuenta TODOS los productos en UNA sola transacción
+  //   (o se descuenta todo, o no se descuenta nada)
+  // ==========================================
   const reduceStockForBoard = async (items, seller, user, dailyLoadId) => {
-    for (const item of items) {
-      const product = products.find((p) => p.id === item.productId);
-      if (!product) {
+    if (!items || items.length === 0) {
+      return { ok: false, error: "Agrega al menos un producto" };
+    }
+    if (!seller?.id) {
+      return { ok: false, error: "Vendedor requerido" };
+    }
+
+    // 1) ¿El vendedor ya cerró su jornada de hoy?
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, "dailyLoads"),
+          where("date", "==", getTodayKey()),
+          where("sellerId", "==", seller.id),
+        ),
+      );
+      const loads = [];
+      snap.forEach((d) => loads.push(d.data()));
+      const hasOpen = loads.some((l) => l.status === "abierta");
+      const hasClosed = loads.some((l) => l.status === "cerrada");
+
+      if (!hasOpen && hasClosed) {
         return {
           ok: false,
-          error: `Producto ${item.name} no encontrado`,
+          error: `${seller.name} ya cerró su jornada hoy. No se pueden agregar más productos hasta mañana.`,
         };
       }
-      if ((product.stock || 0) < item.assignedQty) {
-        return {
-          ok: false,
-          error: `Stock insuficiente para ${item.name}. Disponible: ${product.stock}, solicitado: ${item.assignedQty}`,
-        };
+    } catch (error) {
+      console.error("Error verificando jornada del vendedor:", error);
+      return {
+        ok: false,
+        error: "No se pudo verificar la jornada del vendedor. Intenta de nuevo.",
+      };
+    }
+
+    // 2) Unir productos repetidos
+    const merged = new Map();
+    items.forEach((item) => {
+      const qty = Number(item.assignedQty) || 0;
+      if (merged.has(item.productId)) {
+        merged.get(item.productId).assignedQty += qty;
+      } else {
+        merged.set(item.productId, {
+          productId: item.productId,
+          name: item.name,
+          assignedQty: qty,
+        });
+      }
+    });
+    const list = Array.from(merged.values());
+
+    for (const item of list) {
+      if (!item.assignedQty || item.assignedQty <= 0) {
+        return { ok: false, error: `Cantidad inválida para ${item.name}` };
       }
     }
 
+    // 3) Una sola transacción para todos los productos
     try {
       const movementsRef = collection(db, "stockMovements");
+      const now = new Date();
 
-      for (const item of items) {
-        const productRef = doc(db, "products", item.productId);
+      await runTransaction(db, async (tx) => {
+        const refs = list.map((i) => doc(db, "products", i.productId));
+        const snaps = await Promise.all(refs.map((r) => tx.get(r)));
 
-        await runTransaction(db, async (transaction) => {
-          const productDoc = await transaction.get(productRef);
-          if (!productDoc.exists()) {
+        // Validar todo antes de escribir nada
+        snaps.forEach((snap, idx) => {
+          const item = list[idx];
+          if (!snap.exists()) {
             throw new Error(`Producto ${item.name} no existe`);
           }
-
-          const currentStock = productDoc.data().stock || 0;
-          if (currentStock < item.assignedQty) {
+          const current = Number(snap.data().stock) || 0;
+          if (current < item.assignedQty) {
             throw new Error(
-              `Stock insuficiente para ${item.name}. Disponible: ${currentStock}`,
+              `Stock insuficiente para ${item.name}. Disponible: ${current}, solicitado: ${item.assignedQty}`,
             );
           }
+        });
 
-          transaction.update(productRef, {
-            stock: currentStock - item.assignedQty,
-          });
+        // Escribir
+        snaps.forEach((snap, idx) => {
+          const item = list[idx];
+          const current = Number(snap.data().stock) || 0;
 
-          const newMovementRef = doc(movementsRef);
-          transaction.set(newMovementRef, {
+          tx.update(refs[idx], { stock: current - item.assignedQty });
+          tx.set(doc(movementsRef), {
             productId: item.productId,
             productName: item.name,
             type: "salida",
             movementType: "SALIDA_TABLERO",
             quantity: item.assignedQty,
             comment: `Asignado a tablero de ${seller.name}`,
-            userName: user?.name,
-            dailyLoadId: dailyLoadId,
+            userName: user?.name || null,
+            dailyLoadId: dailyLoadId || null,
             tableroSellerId: seller.id,
             tableroSellerName: seller.name,
-            date: new Date(),
+            date: now,
           });
         });
-      }
+      });
 
       return { ok: true };
     } catch (error) {
@@ -287,121 +351,86 @@ export function ProductProvider({ children }) {
     }
   };
 
+  // ==========================================
+  // DEVOLUCIÓN DE SOBRANTES AL CERRAR JORNADA
+  // - Atómica (todo o nada)
+  // - Idempotente: si ya se devolvió para esa carga, no repite
+  // ==========================================
   const returnStockFromBoard = async (items, seller, user, dailyLoadId) => {
     try {
+      const toReturn = (items || []).filter(
+        (i) => Number(i.returnedQty) > 0 && i.productId,
+      );
+      if (toReturn.length === 0) return true;
+
+      // Evitar devolver dos veces la misma carga
+      if (dailyLoadId) {
+        const existing = await getDocs(
+          query(
+            collection(db, "stockMovements"),
+            where("dailyLoadId", "==", dailyLoadId),
+          ),
+        );
+        const alreadyReturned = existing.docs.some(
+          (d) => d.data().movementType === "ENTRADA_DEVOLUCION_TABLERO",
+        );
+        if (alreadyReturned) {
+          console.warn("La carga ya tenía devolución registrada:", dailyLoadId);
+          return true;
+        }
+      }
+
       const movementsRef = collection(db, "stockMovements");
+      const now = new Date();
 
-      for (const item of items) {
-        if (!item.returnedQty || item.returnedQty <= 0) continue;
+      await runTransaction(db, async (tx) => {
+        const refs = toReturn.map((i) => doc(db, "products", i.productId));
+        const snaps = await Promise.all(refs.map((r) => tx.get(r)));
 
-        const productRef = doc(db, "products", item.productId);
+        snaps.forEach((snap, idx) => {
+          if (!snap.exists()) return;
+          const item = toReturn[idx];
+          const qty = Number(item.returnedQty);
+          const current = Number(snap.data().stock) || 0;
 
-        await runTransaction(db, async (transaction) => {
-          const productDoc = await transaction.get(productRef);
-          if (!productDoc.exists()) return;
-
-          const currentStock = productDoc.data().stock || 0;
-          transaction.update(productRef, {
-            stock: currentStock + item.returnedQty,
-          });
-
-          const newMovementRef = doc(movementsRef);
-          transaction.set(newMovementRef, {
+          tx.update(refs[idx], { stock: current + qty });
+          tx.set(doc(movementsRef), {
             productId: item.productId,
             productName: item.name,
             type: "entrada",
             movementType: "ENTRADA_DEVOLUCION_TABLERO",
-            quantity: item.returnedQty,
+            quantity: qty,
             comment: `Devuelto por ${seller.name} desde tablero`,
-            userName: user?.name,
-            dailyLoadId: dailyLoadId,
+            userName: user?.name || null,
+            dailyLoadId: dailyLoadId || null,
             tableroSellerId: seller.id,
             tableroSellerName: seller.name,
-            date: new Date(),
+            date: now,
           });
         });
-      }
+      });
 
       return true;
     } catch (error) {
       console.error("Error devolviendo stock de tablero:", error);
+      addToast(
+        "⚠️ La jornada se cerró, pero NO se pudo devolver el stock sobrante. Revisa el inventario.",
+        "error",
+      );
       return false;
     }
   };
 
-  const reduceStockForOrder = async (items, user) => {
-    for (const item of items) {
-      const product = products.find((p) => p.id === item.id);
-      if (!product || product.stock < item.qty) {
-        addToast(`❌ Stock insuficiente para ${item.name}`, "error");
-        return false;
-      }
-    }
+  // ==========================================
+  // PEDIDOS: el stock de bodega YA se descontó al asignar el tablero.
+  // Crear, editar o cancelar pedidos NO debe mover el stock de bodega
+  // (los productos viven en el tablero del vendedor y regresan al
+  // cerrar jornada). Se conservan estas funciones para compatibilidad
+  // con OrderContext / OrderCard, pero ya no alteran el inventario.
+  // ==========================================
+  const reduceStockForOrder = async () => true;
 
-    try {
-      for (const item of items) {
-        const productRef = doc(db, "products", item.id);
-        await runTransaction(db, async (transaction) => {
-          const productDoc = await transaction.get(productRef);
-          const currentStock = productDoc.data().stock || 0;
-          if (currentStock < item.qty) {
-            throw new Error(`Stock insuficiente para ${item.name}`);
-          }
-          transaction.update(productRef, {
-            stock: currentStock - item.qty,
-          });
-
-          const newMovementRef = doc(collection(db, "stockMovements"));
-          transaction.set(newMovementRef, {
-            productId: item.id,
-            productName: item.name,
-            type: "salida",
-            movementType: "SALIDA_VENTA",
-            quantity: item.qty,
-            comment: `Venta - ${item.name} x${item.qty}`,
-            userName: user?.name,
-            date: new Date(),
-          });
-        });
-      }
-      return true;
-    } catch (error) {
-      console.error("Error al procesar la salida de stock:", error);
-      addToast(`❌ ${error.message}`, "error");
-      return false;
-    }
-  };
-
-  const returnStockFromOrder = async (items, user) => {
-    try {
-      for (const item of items) {
-        const productRef = doc(db, "products", item.id);
-        await runTransaction(db, async (transaction) => {
-          const productDoc = await transaction.get(productRef);
-          if (!productDoc.exists()) return;
-          const currentStock = productDoc.data().stock || 0;
-
-          transaction.update(productRef, {
-            stock: currentStock + item.qty,
-          });
-
-          const newMovementRef = doc(collection(db, "stockMovements"));
-          transaction.set(newMovementRef, {
-            productId: item.id,
-            productName: item.name,
-            type: "entrada",
-            movementType: "ENTRADA_DEVOLUCION",
-            quantity: item.qty,
-            comment: "Devolución por cancelación",
-            userName: user?.name,
-            date: new Date(),
-          });
-        });
-      }
-    } catch (error) {
-      console.error("Error al devolver stock de pedido:", error);
-    }
-  };
+  const returnStockFromOrder = async () => { };
 
   const getStockMovements = async (filters = {}) => {
     try {
@@ -428,8 +457,8 @@ export function ProductProvider({ children }) {
 
       const querySnapshot = await getDocs(q);
       const movements = [];
-      querySnapshot.forEach((doc) => {
-        movements.push({ id: doc.id, ...doc.data() });
+      querySnapshot.forEach((d) => {
+        movements.push({ id: d.id, ...d.data() });
       });
 
       if (
@@ -451,7 +480,16 @@ export function ProductProvider({ children }) {
     }
   };
 
-  const recalculateStockFromMovements = async (user) => {
+  // ==========================================
+  // DIAGNÓSTICO / RECÁLCULO DE STOCK
+  // - { dryRun: true } solo analiza, NO modifica nada
+  // - Sin dryRun aplica los ajustes
+  // - legacy: neto de movimientos de "edición de pedidos"
+  //   (SALIDA_VENTA y ENTRADA_DEVOLUCION), que NO son movimiento físico
+  // ==========================================
+  const recalculateStockFromMovements = async (user, options = {}) => {
+    const { dryRun = false } = options;
+
     try {
       const snap = await getDocs(collection(db, "stockMovements"));
       const movements = [];
@@ -467,6 +505,7 @@ export function ProductProvider({ children }) {
             entradas: 0,
             salidas: 0,
             balance: 0,
+            legacyNet: 0,
           };
         }
         const entry = balanceByProduct[m.productId];
@@ -475,26 +514,30 @@ export function ProductProvider({ children }) {
         if (m.type === "entrada") {
           entry.entradas += qty;
           entry.balance += qty;
+          if (m.movementType === "ENTRADA_DEVOLUCION") entry.legacyNet += qty;
         } else if (m.type === "salida") {
           entry.salidas += qty;
           entry.balance -= qty;
+          if (m.movementType === "SALIDA_VENTA") entry.legacyNet -= qty;
         }
       });
 
       const productsSnap = await getDocs(collection(db, "products"));
       const productsList = [];
-      productsSnap.forEach((d) =>
-        productsList.push({ id: d.id, ...d.data() }),
-      );
+      productsSnap.forEach((d) => productsList.push({ id: d.id, ...d.data() }));
 
       const diffs = [];
-      const promises = [];
+      const legacy = [];
 
       productsList.forEach((p) => {
         const balance = balanceByProduct[p.id];
         if (!balance) return;
 
-        const stockActual = p.stock || 0;
+        if (balance.legacyNet !== 0) {
+          legacy.push({ name: p.name, net: balance.legacyNet });
+        }
+
+        const stockActual = Number(p.stock) || 0;
         const stockCalculado = balance.balance;
 
         if (stockActual !== stockCalculado) {
@@ -505,13 +548,24 @@ export function ProductProvider({ children }) {
             despues: stockCalculado,
             diferencia: stockCalculado - stockActual,
           });
-
-          const productRef = doc(db, "products", p.id);
-          promises.push(updateDoc(productRef, { stock: stockCalculado }));
         }
       });
 
-      await Promise.all(promises);
+      if (dryRun) {
+        return {
+          total: productsList.length,
+          ajustados: diffs.length,
+          diffs,
+          legacy,
+          dryRun: true,
+        };
+      }
+
+      await Promise.all(
+        diffs.map((d) =>
+          updateDoc(doc(db, "products", d.productId), { stock: d.despues }),
+        ),
+      );
 
       if (diffs.length > 0) {
         await addDoc(collection(db, "stockMovements"), {
@@ -521,15 +575,15 @@ export function ProductProvider({ children }) {
           movementType: "SALIDA_AJUSTE",
           quantity: 0,
           comment: `Recálculo manual ejecutado por ${user?.name || "—"}. ${diffs.length} productos ajustados.`,
-          userName: user?.name,
+          userName: user?.name || null,
           date: new Date(),
         });
       }
 
-      return { total: productsList.length, ajustados: diffs.length, diffs };
+      return { total: productsList.length, ajustados: diffs.length, diffs, legacy };
     } catch (error) {
       console.error("Error recalculando stock:", error);
-      return { total: 0, ajustados: 0, diffs: [], error };
+      return { total: 0, ajustados: 0, diffs: [], legacy: [], error };
     }
   };
 

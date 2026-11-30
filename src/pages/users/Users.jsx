@@ -15,15 +15,6 @@ export default function Users() {
     updateUserPhoto,
   } = useContext(AuthContext);
 
-  // 🎭 SOLO gerencia puede entrar aquí
-  if (user?.role !== "gerencia") {
-    return (
-      <div style={{ padding: "20px", textAlign: "center" }}>
-        <p>No tienes acceso a esta sección</p>
-      </div>
-    );
-  }
-
   const [form, setForm] = useState({
     id: null,
     name: "",
@@ -63,16 +54,16 @@ export default function Users() {
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
-  const handlePhotoUpload = (e) => {
+  const handlePhotoUpload = async (e) => {
     const file = e.target.files[0];
-    if (file) {
-      setSelectedPhotoName(file.name);
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setSelectedPhoto(reader.result);
-        setForm({ ...form, photo: reader.result });
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    setSelectedPhotoName(file.name);
+    try {
+      const compressed = await compressImage(file);
+      setSelectedPhoto(compressed);
+      setForm((f) => ({ ...f, photo: compressed }));
+    } catch (error) {
+      reportError({ code: "ERR-IMG-001", message: "No se pudo procesar la imagen", process: "Foto de usuario", error });
     }
   };
 
@@ -149,6 +140,14 @@ export default function Users() {
     ).length;
     return gerenciaCount === 1 && user.role === "gerencia";
   };
+
+  if (user?.role !== "gerencia") {
+    return (
+      <div style={{ padding: "20px", textAlign: "center" }}>
+        <p>No tienes acceso a esta sección</p>
+      </div>
+    );
+  }
 
   return (
     <div className="users-page">

@@ -874,43 +874,46 @@ function ManagerBoardView({
     <div className="board-page">
       <h1>📋 Tablero de Distribución</h1>
 
-      <div className="board-filters">
-        <label className="board-filter-label">📅 Fecha:</label>
-        <input
-          type="date"
-          value={activeDate}
-          max={getTodayKey()}
-          onChange={(e) => changeActiveDate(e.target.value)}
-          className="board-date-input"
-        />
-        <button
-          onClick={() => setShowAddModal(true)}
-          className="board-btn-primary"
-        >
-          <Icons.Plus size={16} /> Nueva asignación
-        </button>
-      </div>
+      {/* 📌 PANEL FIJO: filtro de fecha + botón + resumen del día */}
+      <div className="sticky-panel board-sticky-panel">
+        <div className="board-filters">
+          <label className="board-filter-label">📅 Fecha:</label>
+          <input
+            type="date"
+            value={activeDate}
+            max={getTodayKey()}
+            onChange={(e) => changeActiveDate(e.target.value)}
+            className="board-date-input"
+          />
+          <button
+            onClick={() => setShowAddModal(true)}
+            className="board-btn-primary"
+          >
+            <Icons.Plus size={16} /> Nueva asignación
+          </button>
+        </div>
 
-      <div className="board-summary-card">
-        <h3>📊 Resumen del día</h3>
-        <div className="board-summary-stats">
-          <div className="board-summary-item">
-            <span className="board-summary-label">Vendedores activos:</span>
-            <span className="board-summary-value">
-              {summaryCounts.openCount}
-            </span>
-          </div>
-          <div className="board-summary-item">
-            <span className="board-summary-label">Cerrados:</span>
-            <span className="board-summary-value">
-              {summaryCounts.closedCount}
-            </span>
-          </div>
-          <div className="board-summary-item">
-            <span className="board-summary-label">Valor vendido:</span>
-            <span className="board-summary-value">
-              ${totalGlobalSoldValue.toLocaleString()}
-            </span>
+        <div className="board-summary-card">
+          <h3>📊 Resumen del día</h3>
+          <div className="board-summary-stats">
+            <div className="board-summary-item">
+              <span className="board-summary-label">Vendedores activos:</span>
+              <span className="board-summary-value">
+                {summaryCounts.openCount}
+              </span>
+            </div>
+            <div className="board-summary-item">
+              <span className="board-summary-label">Cerrados:</span>
+              <span className="board-summary-value">
+                {summaryCounts.closedCount}
+              </span>
+            </div>
+            <div className="board-summary-item">
+              <span className="board-summary-label">Valor vendido:</span>
+              <span className="board-summary-value">
+                ${totalGlobalSoldValue.toLocaleString()}
+              </span>
+            </div>
           </div>
         </div>
       </div>

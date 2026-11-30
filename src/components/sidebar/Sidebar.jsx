@@ -38,8 +38,9 @@ export default function Sidebar({ closeSidebar }) {
   const canSeeCartera = isGerencia || isPlanta;
   const canSeeMisCreditos = isVendedor;
   const canSeeAuditoria = isGerencia;
-  
+
   const canSeeExportaciones = isGerencia;
+  const canSeeRecuento = isGerencia || isPlanta;
 
   return (
     <div className="sidebar">
@@ -62,6 +63,13 @@ export default function Sidebar({ closeSidebar }) {
             <button className="sidebar-nav-btn" onClick={() => go("/tablero")}>
               <Icons.Package />
               Tablero
+            </button>
+          )}
+
+          {canSeeRecuento && (
+            <button className="sidebar-nav-btn" onClick={() => go("/recuento")}>
+              <Icons.Stock />
+              Recuento
             </button>
           )}
 

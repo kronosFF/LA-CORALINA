@@ -5,6 +5,7 @@ import { db } from "../../config/firebase";
 import { OrderContext } from "../../context/OrderContext";
 import { AuthContext } from "../../context/AuthContext";
 import OrderCard from "../../components/ordercard/OrderCard";
+import CreditTypeEditor from "../../components/ordercard/CreditTypeEditor";
 import { useToast } from "../../context/ToastContext";
 import Icons from "../../components/icons/Icons";
 import EmptyState from "../../components/EmptyState/EmptyState";
@@ -250,6 +251,8 @@ export default function Orders() {
           )}
         </div>
       )}
+      {/* Solo aparece para gerencia, en pedidos a crédito */}
+      <CreditTypeEditor order={order} user={user} />
     </div>
   );
 
@@ -284,8 +287,9 @@ export default function Orders() {
                   notifications.map((notif) => (
                     <div
                       key={notif.id}
-                      className={`orders-notif-item ${!notif.read ? "unread" : ""
-                        }`}
+                      className={`orders-notif-item ${
+                        !notif.read ? "unread" : ""
+                      }`}
                       onClick={() => handleNotificationClick(notif.id)}
                     >
                       <strong>{notif.title}</strong>
@@ -350,12 +354,12 @@ export default function Orders() {
 
           {(focusedStatus === "missing" ||
             (focusedStatus === "ready" && !canSeeFocused)) && (
-              <EmptyState
-                icon={<Icons.Info size={32} />}
-                title="Pedido no encontrado"
-                description="El pedido no existe o no tienes permiso para verlo."
-              />
-            )}
+            <EmptyState
+              icon={<Icons.Info size={32} />}
+              title="Pedido no encontrado"
+              description="El pedido no existe o no tienes permiso para verlo."
+            />
+          )}
 
           {focusedStatus === "ready" &&
             canSeeFocused &&

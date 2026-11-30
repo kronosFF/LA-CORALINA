@@ -1,6 +1,7 @@
-import { useContext } from "react";
+import { useContext, useEffect } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthContext } from "./context/AuthContext";
+import { setErrorUser } from "./utils/errorReporter";
 import Login from "./pages/login/login";
 import Dashboard from "./pages/dashboard/Dashboard";
 import Orders from "./pages/orders/Orders";
@@ -19,9 +20,10 @@ import ClosingDetail from "./pages/cuadres/ClosingDetail";
 import Cartera from "./pages/cartera/Cartera";
 import ClientAccount from "./pages/cartera/ClientAccount";
 import MyCredits from "./pages/cartera/MyCredits";
-import OrderAudits from "./pages/orderAudits/OrderAudits";
+import OrderAudits from "./pages/OrderAudits/OrderAudits";
 import Exports from "./pages/exports/Exports";
-import Layout from "./components/Layout/Layout";
+import Recuento from "./pages/recuento/Recuento";
+import Layout from "./components/layout/Layout";
 
 function ProtectedRoute({ allowedRoles, children }) {
   const { user } = useContext(AuthContext);
@@ -33,7 +35,12 @@ function ProtectedRoute({ allowedRoles, children }) {
 }
 
 export default function App() {
-  const { user } = useContext(AuthContext);
+  const { user, restoringSession } = useContext(AuthContext);
+
+  // El reporte de errores necesita saber quién tiene la sesión
+  useEffect(() => {
+    setErrorUser(user);
+  }, [user]);
 
   const USUARIOS = ["gerencia"];
   const PEDIDOS = ["gerencia", "planta", "vendedor"];
@@ -48,6 +55,14 @@ export default function App() {
   const MI_CREDITOS = ["vendedor"];
   const AUDITORIA = ["gerencia"];
   const EXPORTACIONES = ["gerencia"];
+  const RECUENTO = ["gerencia", "planta"];
+
+  // Mientras se restaura la sesión guardada no se muestra el login
+  if (restoringSession) {
+    return (
+      <div style={{ padding: "40px", textAlign: "center" }}>Cargando...</div>
+    );
+  }
 
   return (
     <BrowserRouter>
@@ -63,6 +78,15 @@ export default function App() {
               element={
                 <ProtectedRoute allowedRoles={TABLERO}>
                   <Board />
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="/recuento"
+              element={
+                <ProtectedRoute allowedRoles={RECUENTO}>
+                  <Recuento />
                 </ProtectedRoute>
               }
             />
@@ -198,7 +222,7 @@ export default function App() {
                 </ProtectedRoute>
               }
             />
-            
+
             <Route
               path="/exportaciones"
               element={

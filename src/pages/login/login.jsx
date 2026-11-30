@@ -1,7 +1,7 @@
 import { useState, useContext } from "react";
 import { AuthContext } from "../../context/AuthContext";
 import { useNavigate } from "react-router-dom";
-import logo from "../../assets/logocoralina.png";
+import logo from "../../assets/logoCoralina.png";
 import './Login.css';
 
 export default function Login() {

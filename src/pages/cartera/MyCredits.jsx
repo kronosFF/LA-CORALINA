@@ -1,7 +1,7 @@
 import { useContext, useMemo, useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { ReceivableContext } from "../../context/ReceivableContext";
-import { OrderContext } from "../../context/OrderContext";
+
 import { AuthContext } from "../../context/AuthContext";
 import { useToast } from "../../context/ToastContext";
 import Icons from "../../components/icons/Icons";
@@ -16,7 +16,7 @@ export default function MyCredits() {
     getStatusInfo,
     registerPaymentOnReceivable,
   } = useContext(ReceivableContext);
-  const { registerPayment, orders } = useContext(OrderContext);
+
   const { addToast } = useToast();
 
   const [payingReceivable, setPayingReceivable] = useState(null);
@@ -74,16 +74,16 @@ export default function MyCredits() {
     setPayProofPreview(null);
   };
 
-  const handleProofUpload = (e) => {
+  const handleProofUpload = async (e) => {
     const file = e.target.files[0];
-    if (file) {
-      setPayProofName(file.name);
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setPayProof(reader.result);
-        setPayProofPreview(reader.result);
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    setPayProofName(file.name);
+    try {
+      const compressed = await compressImage(file);
+      setPayProof(compressed);
+      setPayProofPreview(compressed);
+    } catch (error) {
+      reportError({ code: "ERR-IMG-001", message: "No se pudo procesar la imagen", process: "Comprobante de abono", error });
     }
   };
 
@@ -114,49 +114,19 @@ export default function MyCredits() {
         amount,
         payMethod,
         user,
-        payComment,
+        payComment || "Abono desde Mis Créditos",
+        payProof,
       );
 
       if (!ok) return;
 
-      if (payingReceivable.orderId) {
-        const originalOrder = orders.find(
-          (o) => o.id === payingReceivable.orderId,
-        );
-
-        if (originalOrder) {
-          const newTotalPaid = (originalOrder.totalPaid || 0) + amount;
-          const isFullyPaid = newTotalPaid >= (originalOrder.total || 0);
-
-          await registerPayment(
-            originalOrder.id,
-            amount,
-            payMethod,
-            payProof,
-            payComment || "Abono desde Mis Créditos",
-            user,
-          );
-
-          if (isFullyPaid) {
-            addToast("✅ Crédito pagado completamente", "success");
-          } else {
-            addToast(
-              `✅ Abono de $${amount.toLocaleString()} registrado`,
-              "success",
-            );
-          }
-        } else {
-          addToast(
-            `✅ Abono de $${amount.toLocaleString()} registrado en cartera`,
-            "success",
-          );
-        }
-      } else {
-        addToast(
-          `✅ Abono de $${amount.toLocaleString()} registrado`,
-          "success",
-        );
-      }
+      const fullyPaid = amount >= (payingReceivable.balance || 0);
+      addToast(
+        fullyPaid
+          ? "✅ Crédito pagado completamente"
+          : `✅ Abono de $${amount.toLocaleString()} registrado`,
+        "success",
+      );
 
       setPayingReceivable(null);
       setPayAmount("");
@@ -165,9 +135,6 @@ export default function MyCredits() {
       setPayProof(null);
       setPayProofName("");
       setPayProofPreview(null);
-    } catch (error) {
-      console.error("Error registrando abono:", error);
-      addToast("❌ Error al registrar el abono", "error");
     } finally {
       processingLock.current = false;
       setProcessing(false);
@@ -222,9 +189,8 @@ export default function MyCredits() {
             return (
               <div
                 key={rec.id}
-                className={`cartera-client-card ${
-                  info.label.includes("Vencido") ? "overdue" : ""
-                }`}
+                className={`cartera-client-card ${info.label.includes("Vencido") ? "overdue" : ""
+                  }`}
                 style={{ flexDirection: "column", alignItems: "stretch" }}
               >
                 <div
@@ -466,91 +432,91 @@ export default function MyCredits() {
             {(payMethod === "nequi" ||
               payMethod === "llave" ||
               payMethod === "transferencia") && (
-              <div className="modal-field">
-                <label>Comprobante (opcional)</label>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "10px",
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <label
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "6px",
-                      padding: "10px 16px",
-                      background: "#2563eb",
-                      color: "#fff",
-                      borderRadius: "10px",
-                      cursor: processing ? "not-allowed" : "pointer",
-                      opacity: processing ? 0.6 : 1,
-                      fontSize: "13px",
-                      fontWeight: 600,
-                    }}
-                  >
-                    <Icons.Upload size={14} />
-                    Subir comprobante
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handleProofUpload}
-                      style={{ display: "none" }}
-                      disabled={processing}
-                    />
-                  </label>
-                  {payProofName && (
-                    <span style={{ fontSize: "12px", color: "#64748b" }}>
-                      {payProofName}
-                    </span>
-                  )}
-                </div>
-                {payProofPreview && (
+                <div className="modal-field">
+                  <label>Comprobante (opcional)</label>
                   <div
                     style={{
                       display: "flex",
                       alignItems: "center",
                       gap: "10px",
-                      marginTop: "10px",
+                      flexWrap: "wrap",
                     }}
                   >
-                    <img
-                      src={payProofPreview}
-                      alt="Preview"
+                    <label
                       style={{
-                        width: "60px",
-                        height: "60px",
-                        objectFit: "cover",
-                        borderRadius: "8px",
-                        border: "1px solid #e2e8f0",
-                      }}
-                    />
-                    <button
-                      onClick={() => {
-                        setPayProof(null);
-                        setPayProofName("");
-                        setPayProofPreview(null);
-                      }}
-                      disabled={processing}
-                      style={{
-                        padding: "6px 12px",
-                        background: "transparent",
-                        border: "1.5px solid #ef4444",
-                        color: "#ef4444",
-                        borderRadius: "8px",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        padding: "10px 16px",
+                        background: "#2563eb",
+                        color: "#fff",
+                        borderRadius: "10px",
                         cursor: processing ? "not-allowed" : "pointer",
-                        fontSize: "12px",
+                        opacity: processing ? 0.6 : 1,
+                        fontSize: "13px",
                         fontWeight: 600,
                       }}
                     >
-                      Quitar
-                    </button>
+                      <Icons.Upload size={14} />
+                      Subir comprobante
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleProofUpload}
+                        style={{ display: "none" }}
+                        disabled={processing}
+                      />
+                    </label>
+                    {payProofName && (
+                      <span style={{ fontSize: "12px", color: "#64748b" }}>
+                        {payProofName}
+                      </span>
+                    )}
                   </div>
-                )}
-              </div>
-            )}
+                  {payProofPreview && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "10px",
+                        marginTop: "10px",
+                      }}
+                    >
+                      <img
+                        src={payProofPreview}
+                        alt="Preview"
+                        style={{
+                          width: "60px",
+                          height: "60px",
+                          objectFit: "cover",
+                          borderRadius: "8px",
+                          border: "1px solid #e2e8f0",
+                        }}
+                      />
+                      <button
+                        onClick={() => {
+                          setPayProof(null);
+                          setPayProofName("");
+                          setPayProofPreview(null);
+                        }}
+                        disabled={processing}
+                        style={{
+                          padding: "6px 12px",
+                          background: "transparent",
+                          border: "1.5px solid #ef4444",
+                          color: "#ef4444",
+                          borderRadius: "8px",
+                          cursor: processing ? "not-allowed" : "pointer",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                        }}
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
 
             <div className="modal-field">
               <label>Comentario (opcional)</label>

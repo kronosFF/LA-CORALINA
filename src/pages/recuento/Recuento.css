@@ -1,0 +1,251 @@
+.rc-page {
+  max-width: 1100px;
+  margin: 0 auto;
+  color: #1e293b;
+}
+
+.rc-page > h1 {
+  font-size: clamp(24px, 4vw, 32px);
+  font-weight: 800;
+  margin-bottom: 16px;
+}
+
+/* === FILTROS === */
+.rc-filters {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  padding: 14px 16px;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  margin-bottom: 10px;
+}
+
+.rc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rc-field label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.rc-input {
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1.5px solid #e2e8f0;
+  background: #f8fafc;
+  font-size: 14px;
+  font-family: inherit;
+  min-width: 150px;
+  outline: none;
+}
+
+.rc-input:focus {
+  border-color: #2563eb;
+  background: #fff;
+}
+
+.rc-btn-export {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 18px;
+  background: #16a34a;
+  color: #fff;
+  border: none;
+  border-radius: 10px;
+  font-weight: 700;
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.rc-btn-export:hover {
+  background: #15803d;
+}
+
+/* === PESTAÑAS === */
+.rc-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  flex-wrap: wrap;
+}
+
+.rc-tab {
+  flex: 1;
+  min-width: 110px;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: #475569;
+  font-weight: 700;
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.rc-tab.active {
+  background: #2563eb;
+  color: #fff;
+  box-shadow: 0 4px 10px rgba(37, 99, 235, 0.25);
+}
+
+.rc-tab:hover:not(.active) {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+/* === TOTALES === */
+.rc-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  margin: 16px 0;
+}
+
+.rc-stat {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rc-stat.strong {
+  background: #1e293b;
+  border-color: #1e293b;
+  color: #fff;
+}
+
+.rc-stat-value {
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.1;
+}
+
+.rc-stat-label {
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+/* === TARJETAS Y TABLAS === */
+.rc-card {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  padding: 16px 18px;
+  margin-bottom: 14px;
+}
+
+.rc-card-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.rc-card-title strong {
+  font-size: 16px;
+}
+
+.rc-card-title span {
+  font-size: 12px;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.rc-table-wrap {
+  overflow-x: auto;
+}
+
+.rc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.rc-table th {
+  text-align: left;
+  padding: 9px 8px;
+  border-bottom: 2px solid #e2e8f0;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.rc-table td {
+  padding: 10px 8px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.rc-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.rc-table tfoot td {
+  border-top: 2px solid #e2e8f0;
+  border-bottom: none;
+  font-weight: 800;
+}
+
+.rc-ok {
+  color: #16a34a;
+  font-weight: 700;
+}
+
+.rc-bad {
+  color: #ef4444;
+  font-weight: 800;
+}
+
+.rc-pill {
+  padding: 3px 10px;
+  border-radius: 20px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.rc-pill.out {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.rc-pill.in {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.rc-loading {
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+@media (max-width: 640px) {
+  .rc-btn-export {
+    margin-left: 0;
+    width: 100%;
+    justify-content: center;
+  }
+}

@@ -19,21 +19,30 @@ import {
   limit,
   startAfter,
   Timestamp,
-  arrayUnion,
+  runTransaction,
 } from "firebase/firestore";
 import { db } from "../config/firebase";
 import { useToast } from "./ToastContext";
+import { reportError as centralReport } from "../utils/errorReporter";
+import {
+  applyPayment,
+  convertToCredit,
+  closeReceivableForOrder,
+  syncReceivableWithOrder,
+  PaymentError,
+} from "../utils/paymentService";
 
 export const OrderContext = createContext();
 
 const INITIAL_ORDERS_LIMIT = 30;
 const MORE_ORDERS_PAGE_SIZE = 10;
+const EXPENSES_DAYS = 30;
+const PAYMENTS_LIMIT = 300;
 
 // ==========================================
 // UTILIDADES
 // ==========================================
 
-// Convierte "YYYY-MM-DD" a fecha LOCAL (no UTC) y deja pasar Date/Timestamp
 const toLocalDate = (value) => {
   if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
     const [y, m, d] = value.split("-").map(Number);
@@ -62,7 +71,13 @@ const getDateKey = (dateObj = new Date()) => {
   return `${year}-${month}-${day}`;
 };
 
-// Normaliza un item de pedido para comparar/guardar de forma consistente
+const toMillis = (value) => {
+  if (!value) return 0;
+  if (value.toDate) return value.toDate().getTime();
+  const t = new Date(value).getTime();
+  return isNaN(t) ? 0 : t;
+};
+
 const normalizeItem = (i) => ({
   id: i.id,
   name: i.name,
@@ -73,58 +88,10 @@ const normalizeItem = (i) => ({
 });
 
 // ==========================================
-// HELPER: Emitir error reportable
+// MAYOR NÚMERO DE PEDIDO EXISTENTE
+// Solo se usa UNA vez, para sembrar el contador seguro (counters/orders)
 // ==========================================
-const buildError = (code, message, extra = {}) => ({
-  code,
-  message,
-  extra,
-  timestamp: new Date().toISOString(),
-});
-
-// ==========================================
-// CREAR RECEIVABLE (cuenta por cobrar)
-// ==========================================
-const createReceivable = async (order, seller, creditType, balance) => {
-  if (!balance || balance <= 0) return null;
-
-  const now = new Date();
-  const dueDate = new Date(now);
-  dueDate.setDate(dueDate.getDate() + 30);
-
-  const createdAt = order.createdAt?.toDate
-    ? order.createdAt.toDate()
-    : order.createdAt || now;
-
-  const data = {
-    clientId: order.clientId || order.clientData?.id || null,
-    clientName: order.clientData?.name || order.client || "—",
-    clientPhone: order.clientData?.phone || "",
-    sellerId: seller?.id || order.sellerId || null,
-    sellerName: seller?.name || order.sellerName || "—",
-    origin: creditType === "empresa" ? "gerencia" : "vendedor",
-    orderId: order.id || null,
-    orderNumericId: order.numericId || null,
-    orderDate: getDateKey(createdAt),
-    totalOriginal: order.total || 0,
-    totalPaid: order.totalPaid || 0,
-    balance: balance,
-    status: "pendiente",
-    dueDate: dueDate,
-    dueDateKey: getDateKey(dueDate),
-    paymentHistory: [],
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  const ref = await addDoc(collection(db, "receivables"), data);
-  return { id: ref.id, ...data };
-};
-
-// ==========================================
-// SIGUIENTE ID NUMÉRICO
-// ==========================================
-const getNextNumericId = async () => {
+const getMaxNumericId = async () => {
   const q = query(
     collection(db, "orders"),
     orderBy("numericId", "desc"),
@@ -135,7 +102,7 @@ const getNextNumericId = async () => {
   snap.forEach((d) => {
     if (d.data().numericId > max) max = d.data().numericId;
   });
-  return max + 1;
+  return max;
 };
 
 // ==========================================
@@ -183,19 +150,30 @@ export function OrderProvider({ children }) {
   const lastDocRef = useRef(null);
 
   const locks = useRef(new Set());
+  const recentPayments = useRef(new Map());
 
   // ==========================================
-  // Helper para emitir errores como Toast
+  // Reporte central: toast + registro en errorLogs
   // ==========================================
-  const reportError = useCallback(
-    (code, message, extra = {}) => {
-      const err = buildError(code, message, extra);
-      console.error(`[${code}] ${message}`, extra);
-      addToast(`❌ ${message} (Código: ${code})`, "error");
-      return err;
-    },
-    [addToast],
-  );
+  const reportError = useCallback((code, message, extra = {}, error) => {
+    return centralReport({ code, message, extra, error });
+  }, []);
+
+  // Errores de pagos/créditos: los propios traen su código; los demás son de red
+  const failWith = (error, fallbackCode, fallbackMessage, extra = {}) => {
+    if (error instanceof PaymentError) {
+      return reportError(error.code, error.message, {
+        ...extra,
+        ...(error.extra || {}),
+      });
+    }
+    return reportError(
+      fallbackCode,
+      fallbackMessage,
+      { ...extra, firebaseCode: error?.code, firebaseMsg: error?.message },
+      error,
+    );
+  };
 
   // ==========================================
   // LISTENER: pedidos (paginado inicial 30)
@@ -226,8 +204,7 @@ export function OrderProvider({ children }) {
     );
 
     return () => unsub();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [reportError]);
 
   // ==========================================
   // LISTENER: auditoría (límite 200)
@@ -252,14 +229,21 @@ export function OrderProvider({ children }) {
       },
     );
     return () => unsub();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [reportError]);
 
   // ==========================================
-  // LISTENER: gastos
+  // LISTENER: gastos (solo últimos 30 días, antes leía TODOS)
   // ==========================================
   useEffect(() => {
-    const q = query(collection(db, "expenses"), orderBy("date", "desc"));
+    const since = new Date();
+    since.setDate(since.getDate() - EXPENSES_DAYS);
+    since.setHours(0, 0, 0, 0);
+
+    const q = query(
+      collection(db, "expenses"),
+      where("date", ">=", Timestamp.fromDate(since)),
+      orderBy("date", "desc"),
+    );
     const unsub = onSnapshot(
       q,
       (snap) => {
@@ -274,14 +258,17 @@ export function OrderProvider({ children }) {
       },
     );
     return () => unsub();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [reportError]);
 
   // ==========================================
-  // LISTENER: pagos
+  // LISTENER: pagos (últimos 300, antes leía TODOS)
   // ==========================================
   useEffect(() => {
-    const q = query(collection(db, "payments"), orderBy("date", "desc"));
+    const q = query(
+      collection(db, "payments"),
+      orderBy("date", "desc"),
+      limit(PAYMENTS_LIMIT),
+    );
     const unsub = onSnapshot(
       q,
       (snap) => {
@@ -296,11 +283,10 @@ export function OrderProvider({ children }) {
       },
     );
     return () => unsub();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [reportError]);
 
   // ==========================================
-  // ⭐ CARGAR MÁS PEDIDOS (10 en 10 desde Firestore)
+  // CARGAR MÁS PEDIDOS (10 en 10)
   // ==========================================
   const loadMoreOrders = async () => {
     if (loadingMore) return false;
@@ -349,6 +335,7 @@ export function OrderProvider({ children }) {
         "ERR-ORD-005",
         "No se pudieron cargar más pedidos antiguos",
         { firebaseCode: error.code, firebaseMsg: error.message },
+        error,
       );
       return false;
     }
@@ -384,6 +371,7 @@ export function OrderProvider({ children }) {
         "ERR-ORD-006",
         "No se pudieron cargar los pedidos del vendedor",
         { firebaseCode: error.code, sellerId },
+        error,
       );
       return [];
     }
@@ -421,6 +409,7 @@ export function OrderProvider({ children }) {
         "ERR-ORD-007",
         "No se pudieron cargar los pedidos entregados del vendedor",
         { firebaseCode: error.code, sellerId },
+        error,
       );
       return [];
     }
@@ -447,6 +436,7 @@ export function OrderProvider({ children }) {
         "ERR-ORD-008",
         "No se pudieron cargar los pedidos del rango de fechas",
         { firebaseCode: error.code },
+        error,
       );
       return [];
     }
@@ -464,46 +454,84 @@ export function OrderProvider({ children }) {
       snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
       return list;
     } catch (error) {
-      reportError("ERR-ORD-009", "No se pudo cargar la auditoría del pedido", {
-        firebaseCode: error.code,
-        orderId,
-      });
+      reportError(
+        "ERR-ORD-009",
+        "No se pudo cargar la auditoría del pedido",
+        { firebaseCode: error.code, orderId },
+        error,
+      );
       return [];
     }
   };
 
   // ==========================================
-  // CREAR PEDIDO
+  // CREAR PEDIDO (SIN DUPLICADOS)
+  // El ID del documento es el requestId: el mismo guardado repetido
+  // produce UN solo pedido. El número sale de un contador transaccional.
   // ==========================================
-  const addOrder = async (order) => {
+  const addOrder = async (order, requestId) => {
+    if (!requestId) {
+      reportError(
+        "ERR-ORD-049",
+        "Falta el identificador único del pedido. Recarga la página.",
+      );
+      return null;
+    }
+
     try {
-      const numericId = await getNextNumericId();
+      const orderRef = doc(db, "orders", requestId);
+      const counterRef = doc(db, "counters", "orders");
 
-      const orderData = {
-        ...order,
-        numericId,
-        createdAt: new Date(),
-        timestamps: { preparacion: new Date() },
-        paymentStatus: "pendiente",
-        paymentMethod: null,
-        paymentProof: null,
-        creditType: null,
-        totalPaid: 0,
-      };
+      let seed = 0;
+      const counterSnap = await getDoc(counterRef);
+      if (!counterSnap.exists()) {
+        seed = await getMaxNumericId();
+      }
 
-      const docRef = await addDoc(collection(db, "orders"), orderData);
-      return { id: docRef.id, ...orderData };
-    } catch (error) {
-      reportError("ERR-ORD-010", "No se pudo crear el pedido", {
-        firebaseCode: error.code,
+      const result = await runTransaction(db, async (tx) => {
+        const existing = await tx.get(orderRef);
+        if (existing.exists()) {
+          return { id: orderRef.id, ...existing.data(), duplicated: true };
+        }
+
+        const counter = await tx.get(counterRef);
+        const last = counter.exists() ? Number(counter.data().last) || 0 : seed;
+        const numericId = last + 1;
+        const now = new Date();
+
+        const orderData = {
+          ...order,
+          numericId,
+          createdAt: now,
+          timestamps: { preparacion: now },
+          paymentStatus: "pendiente",
+          paymentMethod: null,
+          paymentProof: null,
+          creditType: null,
+          totalPaid: 0,
+          requestId,
+        };
+
+        tx.set(counterRef, { last: numericId });
+        tx.set(orderRef, orderData);
+
+        return { id: orderRef.id, ...orderData, duplicated: false };
       });
+
+      return result;
+    } catch (error) {
+      reportError(
+        "ERR-ORD-010",
+        "No se pudo guardar el pedido. Revisa tu conexión y vuelve a pulsar Guardar: no se duplicará.",
+        { firebaseCode: error.code, firebaseMsg: error.message },
+        error,
+      );
       return null;
     }
   };
 
   // ==========================================
-  // Busca el pedido en memoria; si no está
-  // (más de 30 pedidos atrás), lo trae de Firestore
+  // Busca el pedido en memoria; si no está, lo trae de Firestore
   // ==========================================
   const findOrder = async (orderId) => {
     const local = orders.find((o) => o.id === orderId);
@@ -517,7 +545,7 @@ export function OrderProvider({ children }) {
   };
 
   // ==========================================
-  // REGISTRAR PAGO
+  // REGISTRAR PAGO (transacción: pago + pedido + cartera)
   // ==========================================
   const registerPayment = async (
     orderId,
@@ -526,263 +554,102 @@ export function OrderProvider({ children }) {
     paymentProof,
     comment,
     user,
+    requestId = null,
   ) => {
-    if (!amount || amount <= 0) {
-      reportError("ERR-ORD-011", "El monto ingresado no es válido");
-      return false;
-    }
+    const lockKey = `pay:${orderId}`;
+    const dupKey = `${orderId}|${Number(amount)}|${paymentMethod}`;
 
-    if (!user) {
-      reportError("ERR-ORD-012", "Usuario no válido para registrar el pago");
-      return false;
-    }
-
-    const order = await findOrder(orderId);
-    if (!order) {
-      reportError("ERR-ORD-013", "Pedido no encontrado");
-      return false;
-    }
-
-    const isOwner = user.role === "vendedor" && order.sellerId === user.id;
-    const isAdmin = user.role === "gerencia" || user.role === "planta";
-    if (!isOwner && !isAdmin) {
+    if (locks.current.has(lockKey)) {
       reportError(
-        "ERR-ORD-014",
-        "Solo el vendedor del pedido o gerencia/planta pueden registrar pagos",
+        "ERR-ORD-051",
+        "Ya se está registrando un pago de este pedido. Espera unos segundos.",
+        { orderId },
       );
       return false;
     }
 
-    const localRemaining = (order.total || 0) - (order.totalPaid || 0);
-    if (localRemaining <= 0) {
-      reportError("ERR-ORD-015", "Este pedido ya está pagado completamente");
-      return false;
-    }
-    if (amount > localRemaining) {
+    const lastSame = recentPayments.current.get(dupKey) || 0;
+    if (Date.now() - lastSame < 6000) {
       reportError(
-        "ERR-ORD-016",
-        `El monto ($${amount.toLocaleString()}) supera el saldo pendiente ($${localRemaining.toLocaleString()})`,
+        "ERR-ORD-052",
+        "Acabas de registrar este mismo pago. Revisa el historial antes de repetirlo.",
+        { orderId, amount },
       );
       return false;
     }
+
+    locks.current.add(lockKey);
 
     try {
-      const orderRef = doc(db, "orders", orderId);
-      const freshSnap = await getDoc(orderRef);
-
-      if (!freshSnap.exists()) {
-        reportError(
-          "ERR-ORD-017",
-          "El pedido ya no existe en la base de datos",
-        );
-        return false;
-      }
-
-      const freshOrder = freshSnap.data();
-      const freshTotal = freshOrder.total || 0;
-      const freshTotalPaid = freshOrder.totalPaid || 0;
-      const freshRemaining = freshTotal - freshTotalPaid;
-
-      if (freshRemaining <= 0) {
-        reportError(
-          "ERR-ORD-018",
-          "Este pedido ya fue pagado completamente por otro usuario. Recarga la página.",
-        );
-        return false;
-      }
-
-      if (amount > freshRemaining) {
-        reportError(
-          "ERR-ORD-019",
-          `El saldo cambió mientras registrabas el pago. Saldo actual: $${freshRemaining.toLocaleString()}`,
-        );
-        return false;
-      }
-
-      const newTotalPaid = freshTotalPaid + amount;
-      const isFullyPaid = newTotalPaid >= freshTotal;
-      const remainingAfter = freshTotal - newTotalPaid;
-
-      // 1) Registro del pago
-      await addDoc(collection(db, "payments"), {
+      const result = await applyPayment({
         orderId,
-        orderNumericId: freshOrder.numericId,
-        amount: Number(amount),
-        paymentMethod,
-        paymentProof: paymentProof || null,
-        comment: comment || "",
-        date: new Date(),
-        previousTotalPaid: freshTotalPaid,
-        newTotalPaid,
-        registeredBy: { id: user.id, name: user.name, role: user.role },
+        amount,
+        method: paymentMethod,
+        proof: paymentProof,
+        comment,
+        user,
+        requestId,
       });
 
-      // 2) Actualizar el pedido
-      await updateDoc(orderRef, {
-        totalPaid: newTotalPaid,
-        paymentStatus: isFullyPaid ? "pagado" : "credito",
-        paymentMethod,
-        lastPaymentDate: new Date(),
-        creditType: !isFullyPaid
-          ? freshOrder.creditType || "vendedor"
-          : freshOrder.creditType || null,
-      });
+      recentPayments.current.set(dupKey, Date.now());
 
-      // 3) Sincronizar cartera SIN duplicar
-      try {
-        const recSnap = await getDocs(
-          query(
-            collection(db, "receivables"),
-            where("orderId", "==", orderId),
-            limit(1),
-          ),
-        );
-
-        if (!recSnap.empty) {
-          const recDoc = recSnap.docs[0];
-          const rec = recDoc.data();
-          const recPaidBefore = rec.totalPaid || 0;
-          const newBalance = Math.max(0, freshTotal - newTotalPaid);
-
-          const recUpdates = {
-            totalPaid: newTotalPaid,
-            balance: newBalance,
-            status: newBalance <= 0 ? "pagado" : "pendiente",
-            updatedAt: new Date(),
-          };
-
-          // Solo agrega historial si la cartera aún no reflejaba este abono
-          const diff = newTotalPaid - recPaidBefore;
-          if (diff > 0) {
-            recUpdates.paymentHistory = arrayUnion({
-              amount: Number(diff),
-              method: paymentMethod || "efectivo",
-              receivedBy: user.name || "—",
-              receivedById: user.id || null,
-              notes: comment || "",
-              date: new Date(),
-            });
-          }
-
-          await updateDoc(recDoc.ref, recUpdates);
-        } else if (!isFullyPaid && remainingAfter > 0) {
-          const existingCreditType = freshOrder.creditType || "vendedor";
-          await createReceivable(
-            { ...freshOrder, id: orderId, totalPaid: newTotalPaid },
-            { id: freshOrder.sellerId, name: freshOrder.sellerName },
-            existingCreditType,
-            remainingAfter,
-          );
-        }
-      } catch (recError) {
-        console.error("Error sincronizando cartera:", recError);
-        addToast(
-          "⚠️ El pago se registró, pero no se pudo sincronizar la cartera",
-          "error",
-        );
+      if (result.duplicated) {
+        addToast("✅ Este pago ya estaba registrado. No se duplicó.", "success");
+        return true;
       }
 
       addToast(
-        isFullyPaid
+        result.fullyPaid
           ? "✅ Pedido pagado completamente"
-          : `✅ Abono de $${amount.toLocaleString()} registrado. Saldo: $${remainingAfter.toLocaleString()}`,
+          : `✅ Abono de $${Number(amount).toLocaleString()} registrado. Saldo: $${result.remainingAfter.toLocaleString()}`,
         "success",
       );
       return true;
     } catch (error) {
-      reportError("ERR-ORD-020", "Error de conexión al registrar el pago", {
-        firebaseCode: error.code,
-        firebaseMsg: error.message,
-        orderId,
-      });
+      failWith(
+        error,
+        "ERR-ORD-020",
+        "Error de conexión al registrar el pago",
+        { orderId },
+      );
       return false;
+    } finally {
+      locks.current.delete(lockKey);
     }
   };
 
   // ==========================================
-  // CONVERTIR A CRÉDITO
+  // CONVERTIR A CRÉDITO (transacción: pedido + cuenta por cobrar única)
   // ==========================================
   const convertOrderToCredit = async (orderId, creditType, user) => {
-    if (!creditType) {
+    const lockKey = `credit:${orderId}`;
+    if (locks.current.has(lockKey)) {
       reportError(
-        "ERR-ORD-021",
-        "Debes seleccionar un tipo de crédito (vendedor o empresa)",
+        "ERR-ORD-051",
+        "Este pedido ya se está procesando. Espera unos segundos.",
+        { orderId },
       );
       return false;
     }
-
-    const order = await findOrder(orderId);
-    if (!order) {
-      reportError("ERR-ORD-022", "Pedido no encontrado");
-      return false;
-    }
-
-    if (!user) {
-      reportError("ERR-ORD-023", "Usuario no válido");
-      return false;
-    }
-
-    const isOwner = user.role === "vendedor" && order.sellerId === user.id;
-    const isAdmin = user.role === "gerencia" || user.role === "planta";
-    if (!isOwner && !isAdmin) {
-      reportError(
-        "ERR-ORD-024",
-        "Solo el vendedor del pedido o gerencia/planta pueden hacer esta acción",
-      );
-      return false;
-    }
+    locks.current.add(lockKey);
 
     try {
-      const orderRef = doc(db, "orders", orderId);
-      const freshSnap = await getDoc(orderRef);
-
-      if (!freshSnap.exists()) {
-        reportError("ERR-ORD-025", "El pedido ya no existe");
-        return false;
-      }
-
-      const freshOrder = freshSnap.data();
-      const freshTotalPaid = freshOrder.totalPaid || 0;
-      const freshRemaining = (freshOrder.total || 0) - freshTotalPaid;
-
-      if (freshRemaining <= 0) {
-        reportError(
-          "ERR-ORD-026",
-          "Este pedido ya está pagado completamente. No se puede marcar como crédito.",
-        );
-        return false;
-      }
-
-      if (freshOrder.paymentStatus === "credito") {
-        reportError("ERR-ORD-027", "Este pedido ya está marcado como crédito");
-        return false;
-      }
-
-      await updateDoc(orderRef, {
-        paymentStatus: "credito",
-        creditType,
-        lastPaymentDate: new Date(),
-      });
-
-      await createReceivable(
-        { ...freshOrder, id: orderId },
-        { id: freshOrder.sellerId, name: freshOrder.sellerName },
-        creditType,
-        freshRemaining,
-      );
-
+      const result = await convertToCredit({ orderId, creditType, user });
       addToast(
-        `✅ Pedido marcado como crédito ${creditType}. Saldo: $${freshRemaining.toLocaleString()}`,
+        `✅ Pedido marcado como crédito ${creditType}. Saldo: $${result.remaining.toLocaleString()}`,
         "success",
       );
       return true;
     } catch (error) {
-      reportError("ERR-ORD-028", "Error al marcar el pedido como crédito", {
-        firebaseCode: error.code,
-        orderId,
-        creditType,
-      });
+      failWith(
+        error,
+        "ERR-ORD-028",
+        "Error al marcar el pedido como crédito",
+        { orderId, creditType },
+      );
       return false;
+    } finally {
+      locks.current.delete(lockKey);
     }
   };
 
@@ -850,9 +717,6 @@ export function OrderProvider({ children }) {
 
       if (newItems && Array.isArray(newItems)) {
         const oldItems = freshOrder.items || [];
-
-        // Se normalizan AMBAS listas (mismos campos, mismo orden de llaves)
-        // para que la comparación sea justa y se conserven isFree / isSpecialPrice
         const normalizedOld = oldItems.map(normalizeItem);
         const normalizedNew = newItems.map(normalizeItem);
 
@@ -877,26 +741,21 @@ export function OrderProvider({ children }) {
           });
 
           if (productCtx) {
-            if (oldItems.length > 0) {
-              const returnItems = oldItems.map((i) => ({
-                id: i.id,
-                name: i.name,
-                qty: i.qty,
-              }));
-              if (returnStockFromOrder) {
-                await returnStockFromOrder(returnItems, user);
-              }
+            if (oldItems.length > 0 && returnStockFromOrder) {
+              await returnStockFromOrder(
+                oldItems.map((i) => ({ id: i.id, name: i.name, qty: i.qty })),
+                user,
+              );
             }
-
-            if (normalizedNew.length > 0) {
-              const reduceItems = normalizedNew.map((i) => ({
-                id: i.id,
-                name: i.name,
-                qty: i.qty,
-              }));
-              if (productCtx.reduceStockForOrder) {
-                await productCtx.reduceStockForOrder(reduceItems, user);
-              }
+            if (normalizedNew.length > 0 && productCtx.reduceStockForOrder) {
+              await productCtx.reduceStockForOrder(
+                normalizedNew.map((i) => ({
+                  id: i.id,
+                  name: i.name,
+                  qty: i.qty,
+                })),
+                user,
+              );
             }
           }
         }
@@ -974,6 +833,28 @@ export function OrderProvider({ children }) {
 
       await updateDoc(orderRef, updates);
 
+      // Cartera queda alineada con el nuevo total / pagado
+      if (updates.total !== undefined || updates.totalPaid !== undefined) {
+        try {
+          await syncReceivableWithOrder(orderId, {
+            total:
+              updates.total !== undefined
+                ? updates.total
+                : freshOrder.total || 0,
+            totalPaid:
+              updates.totalPaid !== undefined
+                ? updates.totalPaid
+                : freshOrder.totalPaid || 0,
+          });
+        } catch (syncError) {
+          console.warn("No se pudo alinear la cartera:", syncError);
+          addToast(
+            "⚠️ El pedido se editó, pero no se pudo actualizar Cartera. Revísala.",
+            "warning",
+          );
+        }
+      }
+
       await writeAudit({
         orderId,
         orderNumericId: freshOrder.numericId,
@@ -997,11 +878,12 @@ export function OrderProvider({ children }) {
       addToast("✅ Pedido actualizado y auditado", "success");
       return true;
     } catch (error) {
-      reportError("ERR-ORD-036", "Error al editar el pedido", {
-        firebaseCode: error.code,
-        firebaseMsg: error.message,
-        orderId,
-      });
+      reportError(
+        "ERR-ORD-036",
+        "Error al editar el pedido",
+        { firebaseCode: error.code, firebaseMsg: error.message, orderId },
+        error,
+      );
       return false;
     }
   };
@@ -1012,7 +894,7 @@ export function OrderProvider({ children }) {
   const getPaymentsByOrder = (orderId) => {
     return payments
       .filter((p) => p.orderId === orderId)
-      .sort((a, b) => new Date(b.date) - new Date(a.date));
+      .sort((a, b) => toMillis(b.date) - toMillis(a.date));
   };
 
   const getActiveCredits = () => {
@@ -1021,11 +903,7 @@ export function OrderProvider({ children }) {
         (o) =>
           o.paymentStatus === "credito" && (o.totalPaid || 0) < (o.total || 0),
       )
-      .sort(
-        (a, b) =>
-          (b.createdAt?.toDate?.() || new Date(b.createdAt)) -
-          (a.createdAt?.toDate?.() || new Date(a.createdAt)),
-      );
+      .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
   };
 
   const getCreditSummaryBySeller = () => {
@@ -1083,10 +961,12 @@ export function OrderProvider({ children }) {
       addToast("✅ Gasto registrado correctamente", "success");
       return true;
     } catch (error) {
-      reportError("ERR-ORD-038", "Error al registrar el gasto", {
-        firebaseCode: error.code,
-        firebaseMsg: error.message,
-      });
+      reportError(
+        "ERR-ORD-038",
+        "Error al registrar el gasto",
+        { firebaseCode: error.code, firebaseMsg: error.message },
+        error,
+      );
       return false;
     }
   };
@@ -1118,18 +998,17 @@ export function OrderProvider({ children }) {
       });
 
       if (filters.sellerId) {
-        list.sort((a, b) => {
-          const dateA = a.date?.toDate ? a.date.toDate() : new Date(a.date);
-          const dateB = b.date?.toDate ? b.date.toDate() : new Date(b.date);
-          return dateB - dateA;
-        });
+        list.sort((a, b) => toMillis(b.date) - toMillis(a.date));
       }
 
       return list;
     } catch (error) {
-      reportError("ERR-ORD-039", "Error al obtener los gastos", {
-        firebaseCode: error.code,
-      });
+      reportError(
+        "ERR-ORD-039",
+        "Error al obtener los gastos",
+        { firebaseCode: error.code },
+        error,
+      );
       return [];
     }
   };
@@ -1151,7 +1030,7 @@ export function OrderProvider({ children }) {
   };
 
   // ==========================================
-  // ⭐ UPDATE STATUS (con locks y Toasts)
+  // UPDATE STATUS (con locks)
   // ==========================================
   const updateStatus = async (id, newStatus, role) => {
     if (locks.current.has(id)) {
@@ -1213,12 +1092,17 @@ export function OrderProvider({ children }) {
       await updateDoc(doc(db, "orders", id), update);
       return true;
     } catch (error) {
-      reportError("ERR-ORD-043", "Error de conexión al cambiar el estado", {
-        firebaseCode: error.code,
-        firebaseMsg: error.message,
-        orderId: id,
-        newStatus,
-      });
+      reportError(
+        "ERR-ORD-043",
+        "Error de conexión al cambiar el estado",
+        {
+          firebaseCode: error.code,
+          firebaseMsg: error.message,
+          orderId: id,
+          newStatus,
+        },
+        error,
+      );
       return false;
     } finally {
       clearTimeout(timeoutId);
@@ -1228,6 +1112,7 @@ export function OrderProvider({ children }) {
 
   // ==========================================
   // CANCELAR PEDIDO
+  // (la confirmación ya la pide OrderCard: aquí NO se vuelve a preguntar)
   // ==========================================
   const cancelOrder = async (id, user, productCtx) => {
     try {
@@ -1247,34 +1132,39 @@ export function OrderProvider({ children }) {
         return false;
       }
 
-      const confirmCancel = window.confirm(
-        `¿Cancelar pedido #${order.numericId || order.id.slice(-6)}?`,
-      );
-      if (!confirmCancel) return false;
-
       const isSellerOrder = !!order.sellerId;
 
       if (!isSellerOrder && order.items && productCtx) {
         try {
           await productCtx.returnStockFromOrder(order.items, user);
         } catch (stockError) {
-          console.error("Error devolviendo stock:", stockError);
           reportError(
             "ERR-ORD-047",
             "No se pudo devolver el stock del pedido cancelado",
             { firebaseCode: stockError.code },
+            stockError,
           );
         }
       }
 
-      const orderRef = doc(db, "orders", id);
-      await updateDoc(orderRef, {
+      await updateDoc(doc(db, "orders", id), {
         status: "cancelado",
         timestamps: {
           ...(order.timestamps || {}),
           cancelado: new Date(),
         },
       });
+
+      // Si estaba a crédito, su cuenta por cobrar deja de contar en Cartera
+      try {
+        await closeReceivableForOrder(id);
+      } catch (recError) {
+        console.warn("No se pudo cerrar la cuenta por cobrar:", recError);
+        addToast(
+          "⚠️ El pedido se canceló, pero su cuenta en Cartera sigue abierta. Revísala.",
+          "warning",
+        );
+      }
 
       addToast(
         isSellerOrder
@@ -1284,18 +1174,16 @@ export function OrderProvider({ children }) {
       );
       return true;
     } catch (error) {
-      reportError("ERR-ORD-048", "Error al cancelar el pedido", {
-        firebaseCode: error.code,
-        firebaseMsg: error.message,
-        orderId: id,
-      });
+      reportError(
+        "ERR-ORD-048",
+        "Error al cancelar el pedido",
+        { firebaseCode: error.code, firebaseMsg: error.message, orderId: id },
+        error,
+      );
       return false;
     }
   };
 
-  // ==========================================
-  // EXPORT
-  // ==========================================
   return (
     <OrderContext.Provider
       value={{

@@ -5,6 +5,7 @@ import { db } from "../../config/firebase";
 import { AuthContext } from "../../context/AuthContext";
 import { useToast } from "../../context/ToastContext";
 import Icons from "../../components/icons/Icons";
+import { purgeTestData } from "../../utils/purgeTestData";
 import "./Exports.css";
 
 export default function Exports() {
@@ -17,6 +18,9 @@ export default function Exports() {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [filterSeller, setFilterSeller] = useState("");
+
+  const [purging, setPurging] = useState(false);
+  const [purgeStatus, setPurgeStatus] = useState("");
 
   const sellers = users.filter((u) => u.role === "vendedor");
 
@@ -46,7 +50,7 @@ export default function Exports() {
       if (activeTab === "clientes") {
         filename = "Clientes_Coralina";
         const querySnapshot = await getDocs(collection(db, "clients"));
-        
+
         querySnapshot.forEach((doc) => {
           const c = doc.data();
           dataToExport.push({
@@ -63,7 +67,7 @@ export default function Exports() {
 
       } else if (activeTab === "ventas") {
         filename = "Ventas_Coralina";
-        
+
         let q = query(collection(db, "orders"));
 
         if (startDate) {
@@ -81,13 +85,13 @@ export default function Exports() {
         }
 
         const querySnapshot = await getDocs(q);
-        
+
         querySnapshot.forEach((doc) => {
           const o = doc.data();
-          const dateStr = o.createdAt?.toDate 
-            ? o.createdAt.toDate().toLocaleString() 
+          const dateStr = o.createdAt?.toDate
+            ? o.createdAt.toDate().toLocaleString()
             : "Sin fecha";
-            
+
           dataToExport.push({
             "Pedido #": o.numericId || doc.id.slice(-6),
             "Fecha": dateStr,
@@ -111,7 +115,7 @@ export default function Exports() {
       } else if (activeTab === "inventario") {
         filename = "Inventario_Coralina";
         const querySnapshot = await getDocs(collection(db, "products"));
-        
+
         querySnapshot.forEach((doc) => {
           const p = doc.data();
           dataToExport.push({
@@ -135,6 +139,42 @@ export default function Exports() {
       addToast("❌ Error al generar el archivo Excel", "error");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handlePurge = async () => {
+    if (purging) return;
+
+    const typed = window.prompt(
+      "⚠️ Esto borrará PERMANENTEMENTE pedidos, cartera, tablero, cuadres, pagos, gastos, movimientos de stock, vacíos, auditoría y notificaciones.\n\n" +
+      "Se conservan: usuarios, productos y clientes.\n\n" +
+      'Escribe BORRAR para confirmar:',
+    );
+    if (typed !== "BORRAR") {
+      if (typed !== null) addToast("Confirmación incorrecta. No se borró nada.", "error");
+      return;
+    }
+
+    setPurging(true);
+    try {
+      const report = await purgeTestData({
+        userIds: users.map((u) => u.id),
+        onProgress: setPurgeStatus,
+      });
+
+      if (report.errors.length > 0) {
+        addToast(
+          `⚠️ Terminó con errores en: ${report.errors.join(" | ")}`,
+          "warning",
+          10000,
+        );
+      } else {
+        const total = Object.values(report.deleted).reduce((a, n) => a + n, 0);
+        addToast(`✅ Depuración lista. ${total} registros procesados.`, "success");
+      }
+    } finally {
+      setPurging(false);
+      setPurgeStatus("");
     }
   };
 
@@ -243,6 +283,29 @@ export default function Exports() {
         >
           <Icons.Upload size={20} />
           {loading ? "Generando Excel..." : "Descargar Excel"}
+        </button>
+      </div>
+
+      <div
+        className="exports-card"
+        style={{ marginTop: "24px", border: "2px dashed #ef4444", background: "#fef2f2" }}
+      >
+        <h3 style={{ color: "#b91c1c", marginBottom: "8px" }}>
+          🧹 Depurar datos de prueba (temporal)
+        </h3>
+        <p style={{ fontSize: "13px", color: "#7f1d1d", marginBottom: "16px" }}>
+          Borra pedidos, cartera, tablero, cuadres, pagos, gastos, movimientos de
+          stock, vacíos, auditoría y notificaciones. Conserva usuarios, productos y
+          clientes.
+        </p>
+        <button
+          onClick={handlePurge}
+          disabled={purging}
+          className="exports-btn-export"
+          style={{ background: "#dc2626" }}
+        >
+          <Icons.Trash size={20} />
+          {purging ? purgeStatus || "Depurando..." : "Depurar todo"}
         </button>
       </div>
     </div>

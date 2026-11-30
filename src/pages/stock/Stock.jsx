@@ -1,11 +1,11 @@
-import { useState, useContext, useEffect, useRef } from "react";
+import { useState, useContext, useEffect, useRef, useMemo } from "react";
 import { ProductContext } from "../../context/ProductContext";
 import { AuthContext } from "../../context/AuthContext";
 import { EmptyBottleContext } from "../../context/EmptyBottleContext";
-import { OrderContext } from "../../context/OrderContext";
 import { useToast } from "../../context/ToastContext";
 import Icons from "../../components/icons/Icons";
 import EmptyState from "../../components/EmptyState/EmptyState";
+import { useSearchParams } from "react-router-dom";
 import "./Stock.css";
 
 export default function Stock() {
@@ -18,15 +18,20 @@ export default function Stock() {
     movementTypes,
     recalculateStockFromMovements,
   } = useContext(ProductContext);
-  const { addEmptyBottleReport, getEmptyBottleRecords, getAllDebts } =
-    useContext(EmptyBottleContext);
-  const { orders } = useContext(OrderContext);
+  const {
+    addEmptyBottleReport,
+    getEmptyBottleRecords,
+    getAllDebts,
+    bottleLoads,
+    emptyBottleRecords,
+    refreshBottleLoads,
+    loadingBottleLoads,
+  } = useContext(EmptyBottleContext);
   const { users } = useContext(AuthContext);
   const { addToast } = useToast();
 
   const [movements, setMovements] = useState([]);
   const [loadingMovements, setLoadingMovements] = useState(false);
-  const [debts, setDebts] = useState([]);
   const [bottleHistory, setBottleHistory] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [recalculating, setRecalculating] = useState(false);
@@ -48,7 +53,10 @@ export default function Stock() {
   const [comment, setComment] = useState("");
   const [movementType, setMovementType] = useState("ENTRADA_PRODUCCION");
   const [activeTab, setActiveTab] = useState("entrada");
-  const [filterProduct, setFilterProduct] = useState("");
+  const [searchParams] = useSearchParams();
+  const [filterProduct, setFilterProduct] = useState(
+    searchParams.get("producto") || "",
+  );
   const [filterType, setFilterType] = useState("");
   const [selectedSeller, setSelectedSeller] = useState("");
   const [reportedQuantity, setReportedQuantity] = useState("");
@@ -59,30 +67,39 @@ export default function Stock() {
   const [showBottleHistory, setShowBottleHistory] = useState(false);
 
   const sellers = users.filter((u) => u.role === "vendedor");
-  const entradaTypes = ["ENTRADA_PRODUCCION", "ENTRADA_COMPRA"];
+  const entradaTypes = [
+    "ENTRADA_PRODUCCION",
+    "ENTRADA_COMPRA",
+    "ENTRADA_AJUSTE",
+  ];
   const salidaTypes = ["SALIDA_DETERIORO", "SALIDA_AJUSTE"];
+
+  // Deudas de vacíos: se recalculan solas cuando cambian las cargas del
+  // tablero o los reportes de vacíos
+  const debts = useMemo(
+    () => getAllDebts(users),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [users, bottleLoads, emptyBottleRecords],
+  );
 
   useEffect(() => {
     loadMovements();
     loadBottleHistory();
+    refreshBottleLoads();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
     setMovementPage(1);
     loadMovements();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterProduct, filterType]);
   useEffect(() => {
     if (showBottleHistory) {
       setBottlePage(1);
       loadBottleHistory();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showBottleHistory]);
-
-  useEffect(() => {
-    if (getAllDebts && users && orders) {
-      const debtsData = getAllDebts(users, orders);
-      setDebts(debtsData);
-    }
-  }, [users, orders, getAllDebts]);
 
   const loadMovements = async () => {
     setLoadingMovements(true);
@@ -183,6 +200,16 @@ export default function Stock() {
       return;
     }
 
+    // Aviso si el vendedor entrega más vacíos de los que debe
+    const sellerDebt = debts.find((d) => d.sellerId === seller.id);
+    const currentDebt = sellerDebt?.debt || 0;
+    if (Number(reportedQuantity) > currentDebt) {
+      const okContinue = window.confirm(
+        `${seller.name} debe ${currentDebt} vacío(s) y estás registrando ${reportedQuantity}.\n\nQuedará un saldo a favor de ${Number(reportedQuantity) - currentDebt}.\n\n¿Continuar?`,
+      );
+      if (!okContinue) return;
+    }
+
     bottleLock.current = true;
     setBottleBusy(true);
 
@@ -199,6 +226,7 @@ export default function Stock() {
         setBottleComment("");
         setBottlePage(1);
         await loadBottleHistory();
+        await refreshBottleLoads();
       }
     } finally {
       bottleLock.current = false;
@@ -206,22 +234,66 @@ export default function Stock() {
     }
   };
 
+  // ==========================================
+  // DIAGNÓSTICO / RECÁLCULO (primero muestra, luego aplica)
+  // ==========================================
   const handleRecalculate = async () => {
     if (recalcLock.current) return;
-    if (
-      !confirm(
-        "⚠️ Esto recalculará el stock de TODOS los productos basándose en el historial de movimientos.\n\n" +
-          "Úsalo solo si el stock actual no coincide con la realidad.\n\n" +
-          "¿Continuar?",
-      )
-    )
-      return;
 
     recalcLock.current = true;
     setRecalculating(true);
-    addToast("Recalculando stock... puede tardar un poco", "info");
+    addToast("Analizando inventario...", "info");
 
     try {
+      // 1) Solo análisis: NO modifica nada
+      const preview = await recalculateStockFromMovements(user, {
+        dryRun: true,
+      });
+
+      if (preview.error) {
+        addToast("❌ Error al analizar el inventario", "error");
+        return;
+      }
+
+      const legacyText =
+        preview.legacy && preview.legacy.length > 0
+          ? "\n\n⚠️ Movimientos por EDICIÓN DE PEDIDOS (no son movimiento físico real), neto por producto:\n" +
+          preview.legacy
+            .map((l) => `${l.name}: ${l.net > 0 ? "+" : ""}${l.net} uds`)
+            .join("\n") +
+          "\n\nSi tu conteo físico no coincide, compara contra estos valores."
+          : "";
+
+      if (preview.diffs.length === 0) {
+        addToast(
+          "✅ El stock coincide con el historial de movimientos",
+          "success",
+        );
+        if (legacyText) {
+          alert(
+            "El stock coincide con el historial, pero ojo:" + legacyText,
+          );
+        }
+        return;
+      }
+
+      // 2) Mostrar qué cambiaría y pedir confirmación
+      const detalles = preview.diffs
+        .map(
+          (d) =>
+            `${d.name}: ${d.antes} → ${d.despues} uds (${d.diferencia > 0 ? "+" : ""}${d.diferencia})`,
+        )
+        .join("\n");
+
+      const ok = window.confirm(
+        "El stock guardado NO coincide con la suma del historial de movimientos:\n\n" +
+        detalles +
+        legacyText +
+        "\n\n¿Aplicar estos ajustes?\n(Si tu stock inicial se cargó sin movimiento, NO apliques; ajusta con conteo físico.)",
+      );
+      if (!ok) return;
+
+      // 3) Aplicar
       const result = await recalculateStockFromMovements(user);
 
       if (result.error) {
@@ -229,24 +301,10 @@ export default function Stock() {
         return;
       }
 
-      if (result.ajustados === 0) {
-        addToast("✅ Stock ya estaba correcto (0 ajustes)", "success");
-      } else {
-        addToast(
-          `✅ ${result.ajustados} producto(s) ajustado(s) de ${result.total}`,
-          "success",
-        );
-        if (result.diffs && result.diffs.length > 0) {
-          const detalles = result.diffs
-            .map(
-              (d) =>
-                `${d.name}: $${d.antes} → $${d.despues} (${d.diferencia > 0 ? "+" : ""}${d.diferencia})`,
-            )
-            .join("\n");
-          alert(`Ajustes aplicados:\n\n${detalles}`);
-        }
-      }
-
+      addToast(
+        `✅ ${result.ajustados} producto(s) ajustado(s) de ${result.total}`,
+        "success",
+      );
       await loadMovements();
     } finally {
       recalcLock.current = false;
@@ -256,11 +314,15 @@ export default function Stock() {
 
   const getMovementLabel = (mov) => {
     if (mov.movementType === "SALIDA_DETERIORO") return "Deterioro";
-    if (mov.movementType === "SALIDA_VENTA") return "Venta";
+    if (mov.movementType === "SALIDA_VENTA") return "Venta (edición)";
     if (mov.movementType === "SALIDA_AJUSTE") return "Ajuste";
+    if (mov.movementType === "SALIDA_TABLERO") return "Asignado a tablero";
     if (mov.movementType === "ENTRADA_PRODUCCION") return "Producción";
     if (mov.movementType === "ENTRADA_COMPRA") return "Compra";
+    if (mov.movementType === "ENTRADA_AJUSTE") return "Ajuste (conteo)";
     if (mov.movementType === "ENTRADA_DEVOLUCION") return "Devolución";
+    if (mov.movementType === "ENTRADA_DEVOLUCION_TABLERO")
+      return "Devolución tablero";
     return mov.movementType || (mov.type === "entrada" ? "Entrada" : "Salida");
   };
 
@@ -347,15 +409,15 @@ export default function Stock() {
             >
               {activeTab === "entrada"
                 ? entradaTypes.map((t) => (
-                    <option key={t} value={t}>
-                      {movementTypes[t]?.label || t}
-                    </option>
-                  ))
+                  <option key={t} value={t}>
+                    {movementTypes[t]?.label || t}
+                  </option>
+                ))
                 : salidaTypes.map((t) => (
-                    <option key={t} value={t}>
-                      {movementTypes[t]?.label || t}
-                    </option>
-                  ))}
+                  <option key={t} value={t}>
+                    {movementTypes[t]?.label || t}
+                  </option>
+                ))}
             </select>
             <input
               type="number"
@@ -421,8 +483,21 @@ export default function Stock() {
         <h2>
           <Icons.Package size={20} /> Control de Botellones Vacíos
         </h2>
+        <p
+          style={{
+            fontSize: "13px",
+            color: "#64748b",
+            marginTop: "-8px",
+            marginBottom: "16px",
+            lineHeight: 1.5,
+          }}
+        >
+          Cada botellón asignado al tablero de un vendedor es un vacío que
+          debe devolver. Al cerrar jornada, los botellones llenos que sobran
+          se descuentan automáticamente de su deuda.
+        </p>
         <div className="stock-inner-card">
-          <h3>Reportar devolución</h3>
+          <h3>Reportar devolución de vacíos</h3>
           <form onSubmit={handleBottleSubmit} className="stock-form">
             <select
               value={selectedSeller}
@@ -436,7 +511,7 @@ export default function Stock() {
                 const sellerDebt = debts.find((d) => d.sellerId === s.id);
                 return (
                   <option key={s.id} value={s.id}>
-                    {s.name} - Vendidos: {sellerDebt?.totalSold || 0} |
+                    {s.name} - En calle: {sellerDebt?.netOut || 0} |
                     Reportados: {sellerDebt?.totalReported || 0} | Deuda:{" "}
                     {sellerDebt?.debt || 0}
                   </option>
@@ -445,12 +520,12 @@ export default function Stock() {
             </select>
             <input
               type="number"
-              placeholder="Cant. botellones reportados"
+              placeholder="Cant. botellones vacíos entregados"
               value={reportedQuantity}
               onChange={(e) => setReportedQuantity(e.target.value)}
               className="stock-input"
               required
-              min="0"
+              min="1"
               disabled={bottleBusy}
             />
             <input
@@ -478,12 +553,31 @@ export default function Stock() {
           </form>
         </div>
 
-        <h3>Resumen de deudas por vendedor</h3>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "10px",
+          }}
+        >
+          <h3>Resumen de deudas por vendedor</h3>
+          <button
+            onClick={refreshBottleLoads}
+            className="stock-btn-secondary"
+            disabled={loadingBottleLoads}
+          >
+            <Icons.Refresh size={16} />
+            {loadingBottleLoads ? "Actualizando..." : "Actualizar deudas"}
+          </button>
+        </div>
+
         {debts.length === 0 ? (
           <EmptyState
             icon={<Icons.Info size={32} />}
-            title="Sin deudas"
-            description="No hay registros de botellones adeudados."
+            title="Sin vendedores"
+            description="No hay vendedores registrados para calcular botellones adeudados."
           />
         ) : (
           <div className="stock-grid">
@@ -491,15 +585,23 @@ export default function Stock() {
               <div key={debt.sellerId} className="debt-card">
                 <h4>{debt.sellerName}</h4>
                 <p>
-                  Vendidos: <strong>{debt.totalSold}</strong>
+                  Asignados al tablero: <strong>{debt.totalAssigned}</strong>
                 </p>
                 <p>
-                  Reportados: <strong>{debt.totalReported}</strong>
+                  Devueltos llenos (cierre):{" "}
+                  <strong>{debt.totalReturnedFull}</strong>
+                </p>
+                <p>
+                  Vacíos entregados: <strong>{debt.totalReported}</strong>
                 </p>
                 <p
                   className={`debt-status ${debt.debt > 0 ? "debt-pending" : "debt-clear"}`}
                 >
-                  {debt.debt > 0 ? `Deuda: ${debt.debt}` : "Sin deuda"}
+                  {debt.debt > 0
+                    ? `Deuda: ${debt.debt}`
+                    : debt.surplus > 0
+                      ? `A favor: ${debt.surplus}`
+                      : "Sin deuda"}
                 </p>
               </div>
             ))}
@@ -648,7 +750,7 @@ export default function Stock() {
             style={{ background: "#f59e0b" }}
           >
             <Icons.Refresh size={16} />
-            {recalculating ? "Recalculando..." : "Recalcular stock"}
+            {recalculating ? "Analizando..." : "Diagnosticar stock"}
           </button>
         </div>
 

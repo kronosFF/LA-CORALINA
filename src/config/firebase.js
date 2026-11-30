@@ -1,5 +1,9 @@
 import { initializeApp } from "firebase/app";
-import { initializeFirestore } from "firebase/firestore";
+import {
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+} from "firebase/firestore";
 import { getAuth } from "firebase/auth";
 
 const firebaseConfig = {
@@ -14,10 +18,15 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 
+// Caché local en el celular (IndexedDB):
+//  - la app abre más rápido y gasta muchas menos lecturas
+//  - con mala señal muestra lo último que descargó
+// Las transacciones (pedidos, pagos) SIGUEN necesitando conexión.
 export const db = initializeFirestore(app, {
+  localCache: persistentLocalCache({
+    tabManager: persistentMultipleTabManager(),
+  }),
   experimentalForceLongPolling: true,
-  experimentalAutoDetectLongPolling: false,
-  useFetchStreams: false,
 });
 
 export const auth = getAuth(app);
