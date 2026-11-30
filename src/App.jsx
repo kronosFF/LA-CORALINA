@@ -25,6 +25,8 @@ import Exports from "./pages/exports/Exports";
 import Recuento from "./pages/recuento/Recuento";
 import Layout from "./components/layout/Layout";
 
+//comentario de prueba para cloude code
+
 function ProtectedRoute({ allowedRoles, children }) {
   const { user } = useContext(AuthContext);
   if (!user) return <Navigate to="/" replace />;
